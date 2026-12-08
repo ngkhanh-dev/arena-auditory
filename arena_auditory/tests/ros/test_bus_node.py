@@ -103,7 +103,7 @@ def _heard(listener_id: str, *, event_id: str = "human:1:bus", audible: bool = T
 
 
 def _continuous(listener_id: str, *, source_id: str = "caller:1", audible: bool = True, active: bool = True, received_db: float = 45.0, threshold_db: float = 20.0, agent_robot: str = ""):
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
+    from arena_auditory_msgs.msg import ContinuousReceptions
     from arena_simulation_setup.tree.assets.sound_catalog import AgentKind
 
     event = _heard(listener_id, event_id=source_id, audible=audible, received_db=received_db, threshold_db=threshold_db)
@@ -111,7 +111,30 @@ def _continuous(listener_id: str, *, source_id: str = "caller:1", audible: bool 
         event.source.agent_kind = AgentKind.ROBOT
         event.source.agent_name = agent_robot
     event.source.active = active
-    return ContinuousHeardSoundState(header=event.header, source=event.source, reception=event.reception)
+    reception = event.reception
+    return ContinuousReceptions(
+        header=event.header,
+        source=event.source,
+        listener_id=[reception.listener_id],
+        listener_position=[reception.listener_position.x, reception.listener_position.y, reception.listener_position.z],
+        distance_m=[reception.distance_m],
+        bearing_rad=[reception.bearing_rad],
+        received_level_db=[reception.received_level_db],
+        threshold_db=[reception.threshold_db],
+        direct_delay_s=[reception.direct_delay_s],
+        audible=[reception.audible],
+        occluded=[reception.occluded],
+        stopped=[False],
+        source_zone=[reception.source_zone],
+        listener_zone=[reception.listener_zone],
+        backend=[reception.backend],
+        used_fallback=[reception.used_fallback],
+        fallback_reason=[reception.fallback_reason],
+        portal_offset=[0, 0],
+        zone_offset=[0, 0],
+        route_loss_db=[reception.route_loss_db],
+        rir_key=[reception.rir_key],
+    )
 
 
 @pytest.fixture

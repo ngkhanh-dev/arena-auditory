@@ -113,16 +113,14 @@ def _place(propagation, child_frame: str, x: float, y: float = 0.0, z: float = 0
 
 
 def _pedestrians(*peds: tuple[int, float, float]):
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
 
-    msg = Pedestrians()
+    msg = PedestrianFrame()
     msg.header.frame_id = "map"
-    for ped_id, x, y in peds:
-        ped = Pedestrian(id=ped_id, name=f"ped_{ped_id}")
-        ped.pose.position.x = x
-        ped.pose.position.y = y
-        ped.pose.orientation.w = 1.0
-        msg.pedestrians.append(ped)
+    msg.id = [ped_id for ped_id, _, _ in peds]
+    msg.name = [f"ped_{ped_id}" for ped_id, _, _ in peds]
+    msg.position = [value for _, x, y in peds for value in (x, y, 0.0)]
+    msg.orientation = [value for _ in peds for value in (0.0, 0.0, 0.0, 1.0)]
     return msg
 
 

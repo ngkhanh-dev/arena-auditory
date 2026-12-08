@@ -40,9 +40,20 @@ class StampLike(Protocol):
     nanosec: int
 
 
+DecodedMessage = Any
+
+
 class QuaternionLike(Protocol):
     """Structural type shared by geometry message quaternions."""
 
+    x: float
+    y: float
+    z: float
+    w: float
+
+
+@dataclass
+class _Quaternion:
     x: float
     y: float
     z: float
@@ -143,6 +154,52 @@ def quaternion_yaw(q: QuaternionLike) -> float:
         2.0 * (q.w * q.z + q.x * q.y),
         1.0 - 2.0 * (q.y * q.y + q.z * q.z),
     )
+
+
+def _recorded_pedestrians(ros_msg: DecodedMessage, schema_name: str) -> Iterable[tuple[int, str, tuple[float, ...], tuple[float, ...], tuple[float, ...], int, str]]:
+    if not schema_name.endswith("/PedestrianFrame"):
+        for ped in ros_msg.pedestrians:
+            pose, linear = ped.pose, ped.twist.linear
+            yield (
+                int(ped.id),
+                str(ped.name),
+                (float(pose.position.x), float(pose.position.y), float(pose.position.z)),
+                (float(pose.orientation.x), float(pose.orientation.y), float(pose.orientation.z), float(pose.orientation.w)),
+                (float(linear.x), float(linear.y), float(linear.z)),
+                int(ped.animation_state),
+                str(ped.model_uri),
+            )
+        return
+    positions = np.asarray(ros_msg.position, dtype=np.float64).reshape(-1, 3)
+    orientations = np.asarray(ros_msg.orientation, dtype=np.float64).reshape(-1, 4)
+    linear = np.asarray(ros_msg.linear, dtype=np.float64).reshape(-1, 3)
+    for row, ped_id in enumerate(ros_msg.id):
+        yield (
+            int(ped_id),
+            str(ros_msg.name[row]),
+            tuple(float(value) for value in positions[row]),
+            tuple(float(value) for value in orientations[row]),
+            tuple(float(value) for value in linear[row]),
+            int(ros_msg.animation_state[row]),
+            str(ros_msg.model_uri[row]),
+        )
+
+
+def _recorded_receptions(ros_msg: DecodedMessage, schema_name: str) -> Iterable[tuple[Any, str, bool, bool, float, float]]:
+    if not schema_name.endswith("/ContinuousReceptions"):
+        reception = ros_msg.reception
+        yield ros_msg.source, str(reception.listener_id), bool(ros_msg.source.active), bool(reception.audible), float(reception.direct_delay_s), float(reception.received_level_db)
+        return
+    for row, listener_id in enumerate(ros_msg.listener_id):
+        stopped = bool(ros_msg.stopped[row])
+        yield (
+            ros_msg.source,
+            str(listener_id),
+            bool(ros_msg.source.active) and not stopped,
+            bool(ros_msg.audible[row]) and not stopped,
+            float(ros_msg.direct_delay_s[row]),
+            float(ros_msg.received_level_db[row]),
+        )
 
 
 def quaternion_values(q: QuaternionLike) -> tuple[float, float, float, float]:
@@ -542,23 +599,24 @@ def read_mcap(path: Path) -> dict[str, Any]:
                 )
             elif topic.endswith("/arena_peds"):
                 ts = _header_time_or_log_time(ros_msg, message.log_time)
-                for ped in ros_msg.pedestrians:
-                    key = str(ped.name) or str(ped.id)
+                for ped_id, ped_name, position, orientation, linear, animation_state, model_uri in _recorded_pedestrians(ros_msg, schema.name):
+                    quaternion = _Quaternion(*orientation)
+                    key = ped_name or str(ped_id)
                     arena_pedestrians.setdefault(key, []).append(
                         {
                             "timestamp_ns": ts,
-                            "pedestrian_id": int(ped.id),
-                            "pedestrian_name": str(ped.name),
-                            "x": float(ped.pose.position.x),
-                            "y": float(ped.pose.position.y),
-                            "z": float(ped.pose.position.z),
-                            "yaw": quaternion_yaw(ped.pose.orientation),
-                            **dict(zip(("qx", "qy", "qz", "qw"), quaternion_values(ped.pose.orientation), strict=True)),
-                            "vx": float(ped.twist.linear.x),
-                            "vy": float(ped.twist.linear.y),
-                            "vz": float(ped.twist.linear.z),
-                            "animation_state": int(ped.animation_state),
-                            "model_uri": str(ped.model_uri),
+                            "pedestrian_id": ped_id,
+                            "pedestrian_name": ped_name,
+                            "x": position[0],
+                            "y": position[1],
+                            "z": position[2],
+                            "yaw": quaternion_yaw(quaternion),
+                            **dict(zip(("qx", "qy", "qz", "qw"), quaternion_values(quaternion), strict=True)),
+                            "vx": linear[0],
+                            "vy": linear[1],
+                            "vz": linear[2],
+                            "animation_state": animation_state,
+                            "model_uri": model_uri,
                             "radius": None,
                             "desired_velocity": None,
                             "agent_type": "",
@@ -604,28 +662,28 @@ def read_mcap(path: Path) -> dict[str, Any]:
                     }
                 )
             elif topic.endswith(f"/{CONTINUOUS_HEARD_SOUNDS}"):
-                source_msg, reception = ros_msg.source, ros_msg.reception
-                continuous_sound_states.append(
-                    {
-                        "topic": topic,
-                        "timestamp_ns": stamp_ns(ros_msg.header.stamp),
-                        "source_id": str(source_msg.id),
-                        "listener_id": str(reception.listener_id),
-                        "source_agent_id": int(source_msg.agent_id),
-                        "source_agent_name": str(source_msg.agent_name),
-                        "source_model": str(source_msg.model),
-                        "sound_type": str(source_msg.kind),
-                        "source_backend": str(source_msg.model),
-                        "asset_id": str(source_msg.asset_id),
-                        "program_start_time_ns": stamp_ns(source_msg.program_start),
-                        "active": bool(source_msg.active),
-                        "audible": bool(reception.audible),
-                        "direct_delay_sec": float(reception.direct_delay_s),
-                        "received_volume_db": float(reception.received_level_db),
-                        # uint64 on the wire, stored as decimal text since int64 overflows on high-bit seeds
-                        "deterministic_seed": str(int(source_msg.seed)),
-                    }
-                )
+                for source_msg, listener_id, active, audible, delay_s, level_db in _recorded_receptions(ros_msg, schema.name):
+                    continuous_sound_states.append(
+                        {
+                            "topic": topic,
+                            "timestamp_ns": stamp_ns(ros_msg.header.stamp),
+                            "source_id": str(source_msg.id),
+                            "listener_id": listener_id,
+                            "source_agent_id": int(source_msg.agent_id),
+                            "source_agent_name": str(source_msg.agent_name),
+                            "source_model": str(source_msg.model),
+                            "sound_type": str(source_msg.kind),
+                            "source_backend": str(source_msg.model),
+                            "asset_id": str(source_msg.asset_id),
+                            "program_start_time_ns": stamp_ns(source_msg.program_start),
+                            "active": active,
+                            "audible": audible,
+                            "direct_delay_sec": delay_s,
+                            "received_volume_db": level_db,
+                            # uint64 on the wire, stored as decimal text since int64 overflows on high-bit seeds
+                            "deterministic_seed": str(int(source_msg.seed)),
+                        }
+                    )
             elif topic.endswith(f"/audio/{ArrayStream.ACTIVITY}"):
                 source_msg = ros_msg.source
                 rendered_sound_activity.append(

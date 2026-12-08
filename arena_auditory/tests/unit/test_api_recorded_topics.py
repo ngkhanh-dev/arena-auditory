@@ -15,7 +15,7 @@ _ROWS = [
     ("audio_rendered", "{ns}/audio/headphones/stereo", "arena_robots_msgs/msg/AudioFrame", *_AUDIO),
     ("audio_render_inputs", "{ns}/audio/diagnostics/render_inputs", "std_msgs/msg/String", *_AUDIO),
     ("heard_sound_events", "{tg}/heard_sound_events", "arena_auditory_msgs/msg/HeardSoundEvent", False, False, False, True, 0, True),
-    ("continuous_heard_sounds", "{tg}/continuous_heard_sounds", "arena_auditory_msgs/msg/ContinuousHeardSoundState", False, False, False, False, 1000, True),
+    ("continuous_heard_sounds", "{tg}/continuous_heard_sounds", "arena_auditory_msgs/msg/ContinuousReceptions", False, False, False, False, 1000, True),
     ("room_impulses", "{tg}/acoustic/impulses", "arena_auditory_msgs/msg/RoomImpulse", False, False, True, True, 0, False),
 ]
 

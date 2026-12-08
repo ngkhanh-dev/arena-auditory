@@ -9,7 +9,7 @@ import time
 import zlib
 
 import attrs
-from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousHeardSoundState, HeardSoundEvent, RoomImpulse, SoundReception, SoundSource
+from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousReceptions, HeardSoundEvent, RoomImpulse, SoundReception, SoundSource
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.qos import best_effort, latched, reliable
@@ -32,7 +32,7 @@ from arena_auditory.constants import (
 from arena_auditory.params import Configuration, PlotMode
 from arena_auditory.propagation import Impulse, RirCache
 from arena_auditory.propagation.plot import AcousticPlotDashboard, AcousticPlotSnapshot
-from arena_auditory.shared import ListenerId, ListenerKind, point_vec3
+from arena_auditory.shared import ListenerId, ListenerKind, continuous_rows, point_vec3
 from arena_auditory.world import AcousticWorld
 from arena_auditory.world_tracker import WorldTracker
 
@@ -86,7 +86,7 @@ class SoundPropagationVisualizer(ArenaMixinNode):
 
         self.create_subscription(HeardSoundEvent, HEARD_SOUND_EVENTS, self._on_heard, reliable(50))
         self.create_subscription(ContinuousAudioSourceState, CONTINUOUS_AUDIO_SOURCES, self._on_continuous_source, best_effort(64))
-        self.create_subscription(ContinuousHeardSoundState, CONTINUOUS_HEARD_SOUNDS, self._on_continuous_heard, best_effort(64))
+        self.create_subscription(ContinuousReceptions, CONTINUOUS_HEARD_SOUNDS, self._on_continuous_heard, best_effort(64))
 
         self._plot_mode = self._viz.PLOT_MODE.value
         self._impulses = RirCache(self.conf.Rir.CACHE_SIZE.value)
@@ -231,14 +231,14 @@ class SoundPropagationVisualizer(ArenaMixinNode):
         publisher.publish(lambda: MarkerArray(markers=markers))
         self._consider_plot(msg.header, msg.source, reception)
 
-    def _on_continuous_heard(self, msg: ContinuousHeardSoundState) -> None:
-        if not msg.source.active:
-            return
-        self._publish_continuous_path(msg)
-        self._consider_plot(msg.header, msg.source, msg.reception)
+    def _on_continuous_heard(self, msg: ContinuousReceptions) -> None:
+        for source, reception in continuous_rows(msg):
+            if not source.active:
+                continue
+            self._publish_continuous_path(msg.header, source, reception)
+            self._consider_plot(msg.header, source, reception)
 
-    def _publish_continuous_path(self, msg: ContinuousHeardSoundState) -> None:
-        reception = msg.reception
+    def _publish_continuous_path(self, header: Header, source: SoundSource, reception: SoundReception) -> None:
         listener_id = reception.listener_id
         configured = self._viz.LISTENER_ID.value.strip()
         if configured:
@@ -250,15 +250,15 @@ class SoundPropagationVisualizer(ArenaMixinNode):
             if listener_id != self._continuous_listener_id:
                 return
         output = self._listener_output(listener_id)
-        frame = str(msg.header.frame_id).strip()
+        frame = str(header.frame_id).strip()
         if output is None or not frame:
             return
         publisher, listener_kind, color = output
         if not publisher.wanted:
             return
         lifetime = self._viz.CONTINUOUS_LIFETIME_S.value
-        base_id = _stable_marker_base(f"{msg.source.id}|{listener_id}", 4 + len(reception.portal_positions))
-        source = Point(x=float(msg.source.position.x), y=float(msg.source.position.y), z=float(msg.source.position.z))
+        base_id = _stable_marker_base(f"{source.id}|{listener_id}", 4 + len(reception.portal_positions))
+        source_point = Point(x=float(source.position.x), y=float(source.position.y), z=float(source.position.z))
         listener = Point(x=float(reception.listener_position.x), y=float(reception.listener_position.y), z=float(reception.listener_position.z))
         portals = [Point(x=float(point.x), y=float(point.y), z=float(point.z)) for point in reception.portal_positions]
 
@@ -266,11 +266,11 @@ class SoundPropagationVisualizer(ArenaMixinNode):
         path.ns = f"{listener_kind}_continuous_audio_paths"
         path.scale.x = 0.07
         path.color = color
-        path.points = [source, *portals, listener]
+        path.points = [source_point, *portals, listener]
 
         source_marker = self._marker(frame, base_id + 1, Marker.SPHERE, lifetime)
         source_marker.ns = f"{listener_kind}_continuous_audio_sources"
-        source_marker.pose.position = source
+        source_marker.pose.position = source_point
         source_marker.scale.x = source_marker.scale.y = source_marker.scale.z = 0.22
         source_marker.color = color
 
@@ -285,7 +285,7 @@ class SoundPropagationVisualizer(ArenaMixinNode):
         label.pose.position = Point(x=listener.x, y=listener.y, z=listener.z + 0.35)
         label.scale.z = 0.22
         label.color = color
-        label.text = f"{msg.source.kind}: {reception.backend}\n{float(reception.direct_delay_s) * 1000.0:.1f} ms, {len(portals)} portal(s)"
+        label.text = f"{source.kind}: {reception.backend}\n{float(reception.direct_delay_s) * 1000.0:.1f} ms, {len(portals)} portal(s)"
 
         markers = [path, source_marker, listener_marker, label]
         for index, point in enumerate(portals):

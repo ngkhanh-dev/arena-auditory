@@ -51,12 +51,12 @@ the env (`/arena/env_0/arena_env_node/<node>` for env 0):
 
 | Node | Executable | Role |
 |---|---|---|
-| `sound_propagation_node` | `sound_propagation_node` | Turns `SoundEvent` and `ContinuousAudioSourceState` into one `HeardSoundEvent` or `ContinuousHeardSoundState` per listener. Propagates in `propagation.processes` (2) spawned child processes, each taking the next pass when free and their receptions applied in arrival order of the passes, so its executor keeps answering and room impulse responses never share its GIL, and drops a stamped `SoundEvent` older than `propagation.buffer.max_age_s` sim seconds. Publishes the receptions of one source back to back once every listener is propagated, a `ContinuousHeardSoundState` stamped with the sim time the listener poses were taken, a `HeardSoundEvent` with its emission. Owns every room impulse response and publishes it on `acoustic/impulses`. Serves `runtime/spawn_microphone` and `runtime/remove_microphone`. |
+| `sound_propagation_node` | `sound_propagation_node` | Turns `SoundEvent` and `ContinuousAudioSourceState` into one `HeardSoundEvent` per listener or one `ContinuousReceptions` per source. Propagates in `propagation.processes` (2) spawned child processes, each taking the next pass when free and their receptions applied in arrival order of the passes, so its executor keeps answering and room impulse responses never share its GIL, and drops a stamped `SoundEvent` older than `propagation.buffer.max_age_s` sim seconds. Publishes the receptions of one source back to back once every listener is propagated, a `ContinuousReceptions` with a row per listener stamped with the sim time the listener poses were taken, a `HeardSoundEvent` with its emission. Owns every room impulse response and publishes it on `acoustic/impulses`. Serves `runtime/spawn_microphone` and `runtime/remove_microphone`. |
 | `human_emitter` | `human_emitter` | Emits `footstep` and `speech` sound events from `arena_peds`. |
 | `robot_emitter` | `robot_emitter` | Publishes the continuous noise sources of every robot, the motor driven by its odometry. |
 | `array_renderer` | `renderer` (`render.role: array`) | Renders the microphone array (`array.spec`) of every fleet robot to PCM, the stems, the monitor and the diagnostics. Plays one robot's monitor on the workstation while `output.enabled`. Runs with `OMP_NUM_THREADS=1`. |
 | `listener_renderer` | `renderer` (`render.role: listener`) | Renders the single microphone `listener.id` to the workstation. Not launched with `auditory.output.device:=none`. |
-| `robot_hearing_node` | `robot_hearing_node` | The simulator bus: republishes what each robot's `robot:<r>` listener hears (`HeardSoundEvent` and `ContinuousHeardSoundState`) as `<r>/heard_sound`, `arena_robots_msgs/SoundDetection` on `<r>/hearing/bus/detections` and a text marker. |
+| `robot_hearing_node` | `robot_hearing_node` | The simulator bus: republishes what each robot's `robot:<r>` listener hears (`HeardSoundEvent` and `ContinuousReceptions`) as `<r>/heard_sound`, `arena_robots_msgs/SoundDetection` on `<r>/hearing/bus/detections` and a text marker. |
 | `sound_propagation_visualizer` | `sound_propagation_visualizer` | Propagation paths, rooms, portals and environment sources in RViz. Launched with `auditory.viz.enabled:=true`. |
 
 The robot hearing nodes come from `arena_hearing`, see [Robot hearing](#robot-hearing).
@@ -159,7 +159,7 @@ with a deprecation warning, see
 | `SoundSource` | One emitter and its emission: id, kind, asset and variant, model, agent, position, level, seed, streamed model state (`state_names`, `state_values`), content such as speech text (`content_names`, `content_values`) |
 | `SoundReception` | One listener's result: level, delay, bearing, audibility, occlusion, backend, portal route, `rir_key` |
 | `SoundEvent`, `HeardSoundEvent` | Finite sound, before and after propagation |
-| `ContinuousAudioSourceState`, `ContinuousHeardSoundState` | Continuous source, before and after propagation |
+| `ContinuousAudioSourceState`, `ContinuousReceptions` | Continuous source, before and after propagation, the latter one row per listener |
 | `RoomImpulse` | Room impulse response by key, direct arrival normalized to 1 |
 | `AcousticPath` | Early reflection of a reception |
 | `RenderedSoundActivity` | Start and end sample of every rendered source |
@@ -180,7 +180,7 @@ Names below the task generator node, `<r>` is a robot name:
 | `sound_events` | `SoundEvent` | emitters, sounds module |
 | `continuous_audio_sources` | `ContinuousAudioSourceState` | `robot_emitter`, sounds module |
 | `heard_sound_events` | `HeardSoundEvent` | propagation |
-| `continuous_heard_sounds` | `ContinuousHeardSoundState` | propagation |
+| `continuous_heard_sounds` | `ContinuousReceptions` | propagation |
 | `acoustic/impulses` | `RoomImpulse`, latched, depth 256 | propagation, before the first reception that references the key and again once `IMPULSE_WINDOW` newer keys went out |
 | `microphone_listeners` | `std_msgs/String` JSON list, latched | propagation |
 | `microphone_markers` | `MarkerArray` | propagation |

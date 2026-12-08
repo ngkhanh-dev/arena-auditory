@@ -65,11 +65,16 @@ def _pedestrian(ped_id: int, x: float, y: float, *, yaw_rad: float = 0.0, speed_
 
 
 def _pedestrians(*peds):
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
 
-    msg = Pedestrians()
+    msg = PedestrianFrame()
     msg.header.frame_id = "map"
-    msg.pedestrians.extend(peds)
+    msg.id = [ped.id for ped in peds]
+    msg.name = [ped.name for ped in peds]
+    msg.position = [value for ped in peds for value in (ped.pose.position.x, ped.pose.position.y, ped.pose.position.z)]
+    msg.orientation = [value for ped in peds for value in (ped.pose.orientation.x, ped.pose.orientation.y, ped.pose.orientation.z, ped.pose.orientation.w)]
+    msg.linear = [value for ped in peds for value in (ped.twist.linear.x, ped.twist.linear.y, ped.twist.linear.z)]
+    msg.gait_phase = [ped.gait_phase for ped in peds]
     return msg
 
 
@@ -102,12 +107,12 @@ def human_emitter(rclpy_context, default_sounds, loop):
 
 
 def test_pedestrian_state_takes_yaw_from_orientation_and_speed_from_twist() -> None:
-    from arena_auditory.human_emitter_node import pedestrian_state
+    from arena_auditory.human_emitter_node import pedestrian_states
 
     ped = _pedestrian(4, 1.0, -2.0, yaw_rad=math.pi / 2.0, speed_mps=0.3)
     ped.twist.linear.y = 0.4
     ped.gait_phase = 2.5
-    state = pedestrian_state(ped)
+    (state,) = pedestrian_states(_pedestrians(ped))
     assert state.id == 4
     assert state.name == "ped_4"
     assert state.position == pytest.approx((1.0, -2.0, 0.0))

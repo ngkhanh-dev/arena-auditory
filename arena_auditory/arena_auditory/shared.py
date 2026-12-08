@@ -2,19 +2,61 @@
 
 from __future__ import annotations
 
+import copy
 import enum
 import math
 import typing
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 
 import attrs
-from arena_auditory_msgs.msg import SoundSource
+import numpy as np
+from arena_auditory_msgs.msg import ContinuousReceptions, SoundReception, SoundSource
 from arena_robots.audio import NS_PER_S, Vec3
 from arena_simulation_setup.tree.assets.sound_catalog import AgentKind
 from builtin_interfaces.msg import Duration, Time
 from geometry_msgs.msg import Point
 
 INACTIVE_REPEATS = 5
+
+
+def continuous_rows(msg: ContinuousReceptions, listeners: Container[str] | None = None) -> Iterator[tuple[SoundSource, SoundReception]]:
+    """Rows of a batch as the source and reception a listener hears, a stopped row has source.active false and audible false."""
+    positions = np.frombuffer(msg.listener_position, dtype=np.float64).reshape(-1, 3)
+    portals = np.frombuffer(msg.portal_positions, dtype=np.float64).reshape(-1, 3)
+    audible, stopped, occluded, used_fallback = list(msg.audible), list(msg.stopped), list(msg.occluded), list(msg.used_fallback)
+    source_zone, listener_zone, backend, fallback_reason, rir_key = list(msg.source_zone), list(msg.listener_zone), list(msg.backend), list(msg.fallback_reason), list(msg.rir_key)
+    portal_ids, traversed_zones = list(msg.portal_ids), list(msg.traversed_zones)
+    for row, row_listener in enumerate(msg.listener_id):
+        if listeners is not None and row_listener not in listeners:
+            continue
+        first, last = msg.portal_offset[row], msg.portal_offset[row + 1]
+        zone_first, zone_last = msg.zone_offset[row], msg.zone_offset[row + 1]
+        reception = SoundReception(
+            listener_id=row_listener,
+            listener_position=Point(x=float(positions[row, 0]), y=float(positions[row, 1]), z=float(positions[row, 2])),
+            distance_m=msg.distance_m[row],
+            bearing_rad=msg.bearing_rad[row],
+            received_level_db=msg.received_level_db[row],
+            threshold_db=msg.threshold_db[row],
+            direct_delay_s=msg.direct_delay_s[row],
+            audible=audible[row] and not stopped[row],
+            occluded=occluded[row],
+            source_zone=source_zone[row],
+            listener_zone=listener_zone[row],
+            backend=backend[row],
+            used_fallback=used_fallback[row],
+            fallback_reason=fallback_reason[row],
+            portal_ids=portal_ids[first:last],
+            traversed_zones=traversed_zones[zone_first:zone_last],
+            portal_positions=[Point(x=float(x), y=float(y), z=float(z)) for x, y, z in portals[first:last]],
+            route_loss_db=msg.route_loss_db[row],
+            rir_key=rir_key[row],
+        )
+        source = msg.source
+        if stopped[row] and source.active:
+            source = copy.copy(source)
+            source.active = False
+        yield source, reception
 
 
 def point_vec3(point: Point) -> Vec3:

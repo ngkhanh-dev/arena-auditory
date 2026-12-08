@@ -16,7 +16,7 @@ from arena_mcp.core.ros import TopicCache
 
 if TYPE_CHECKING:
     import numpy as np
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState, HeardSoundEvent, RoomImpulse
+    from arena_auditory_msgs.msg import HeardSoundEvent, RoomImpulse, SoundReception, SoundSource
     from mcp.server.mcpserver import Audio
     from std_msgs.msg import Header
 
@@ -83,12 +83,21 @@ def _listener(listener_id: str) -> dict[str, Any]:
     return out
 
 
-def _heard(msg: HeardSoundEvent | ContinuousHeardSoundState, detail: bool) -> dict[str, Any]:
+def _heard(msg: HeardSoundEvent, detail: bool) -> dict[str, Any]:
     if detail:
         return msgs.to_dict(msg)
-    source, reception = msg.source, msg.reception
+    return _summary(msg.header, msg.source, msg.reception)
+
+
+def _continuous_heard(header: Header, source: SoundSource, reception: SoundReception, detail: bool) -> dict[str, Any]:
+    if detail:
+        return {"header": msgs.to_dict(header), "source": msgs.to_dict(source), "reception": msgs.to_dict(reception)}
+    return _summary(header, source, reception)
+
+
+def _summary(header: Header, source: SoundSource, reception: SoundReception) -> dict[str, Any]:
     out = {
-        "stamp": msgs.seconds(msg.header.stamp),
+        "stamp": msgs.seconds(header.stamp),
         "source": {"id": source.id, "kind": source.kind, "asset_id": source.asset_id, "agent_kind": source.agent_kind, "agent_name": source.agent_name, "level_db": source.level_db},
         "distance_m": reception.distance_m,
         "bearing_rad": reception.bearing_rad,
@@ -206,14 +215,16 @@ async def acoustics_heard(
     detail: Annotated[bool, Field(description="full messages including early reflection paths")] = False,
 ) -> dict[str, Any]:
     """Propagated receptions per listener over the last window_s, one-shot events and continuous sources. A microphone hears only while selected."""
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState, HeardSoundEvent
+    from arena_auditory_msgs.msg import ContinuousReceptions, HeardSoundEvent
+
+    from arena_auditory.shared import continuous_rows
 
     if window_s <= 0.0:
         raise ToolError("window_s must be positive")
     node = await tg(env_id)
     watches = [await _watch(HeardSoundEvent, f"{node}/{HEARD_SOUND_EVENTS}", RELIABLE)]
     if continuous:
-        watches.append(await _watch(ContinuousHeardSoundState, f"{node}/{CONTINUOUS_HEARD_SOUNDS}", SENSOR))
+        watches.append(await _watch(ContinuousReceptions, f"{node}/{CONTINUOUS_HEARD_SOUNDS}", SENSOR))
     watched = await _collect(watches, window_s)
     now = await _now()
     events: dict[str, list[dict[str, Any]]] = {}
@@ -224,8 +235,8 @@ async def acoustics_heard(
     if continuous:
         latest: dict[str, dict[str, Any]] = {}
         for msg in _recent(list(watches[1][0].history), window_s, now):
-            if listener is None or msg.reception.listener_id == listener:
-                latest.setdefault(msg.reception.listener_id, {})[msg.source.id] = _heard(msg, detail)
+            for source, reception in continuous_rows(msg, None if listener is None else {listener}):
+                latest.setdefault(reception.listener_id, {})[source.id] = _continuous_heard(msg.header, source, reception, detail)
         out["continuous"] = latest
     return out
 
@@ -263,18 +274,19 @@ async def acoustics_impulse(
     key: Annotated[str | None, Field(description="impulse key, as in a reception's rir_key")] = None,
 ) -> dict[str, Any]:
     """Room impulse summary (length, RT60 from the Schroeder decay, direct-to-reverberant ratio) by listener or key, or the known impulses."""
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState, HeardSoundEvent, RoomImpulse
+    from arena_auditory_msgs.msg import ContinuousReceptions, HeardSoundEvent, RoomImpulse
 
     node = await tg(env_id)
     impulses = await _watch(RoomImpulse, f"{node}/{ROOM_IMPULSES}", LATCHED)
     if listener is not None and key is None:
-        receptions = [await _watch(HeardSoundEvent, f"{node}/{HEARD_SOUND_EVENTS}", RELIABLE), await _watch(ContinuousHeardSoundState, f"{node}/{CONTINUOUS_HEARD_SOUNDS}", SENSOR)]
+        receptions = [await _watch(HeardSoundEvent, f"{node}/{HEARD_SOUND_EVENTS}", RELIABLE), await _watch(ContinuousReceptions, f"{node}/{CONTINUOUS_HEARD_SOUNDS}", SENSOR)]
         await _collect([impulses, *receptions], 2.0)
-        candidates = [msg for cache, _ in receptions for msg in list(cache.history) if msg.reception.listener_id == listener and msg.reception.rir_key]
+        candidates = [(msgs.seconds(msg.header.stamp), msg.reception.rir_key) for msg in list(receptions[0][0].history) if msg.reception.listener_id == listener and msg.reception.rir_key]
+        for msg in list(receptions[1][0].history):
+            candidates.extend((msgs.seconds(msg.header.stamp), msg.rir_key[row]) for row, listener_id in enumerate(msg.listener_id) if listener_id == listener and msg.rir_key[row])
         if not candidates:
             raise ToolError(f"no reception of {listener!r} references a room impulse", hint="impulses exist only for listeners a renderer uses and with an RIR propagation backend, acoustics_heard shows the receptions")
-        heard = max(candidates, key=lambda msg: msgs.seconds(msg.header.stamp))
-        key = heard.reception.rir_key
+        key = max(candidates, key=lambda candidate: candidate[0])[1]
     else:
         await _collect([impulses], 0.5)
     known = {msg.key: msg for msg in list(impulses[0].history)}

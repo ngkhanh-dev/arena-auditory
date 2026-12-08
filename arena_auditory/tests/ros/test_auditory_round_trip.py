@@ -156,7 +156,7 @@ class _Scene:
 
 def test_auditory_round_trip_greeting_reaches_robot_marker(rclpy_context, default_sounds, loop) -> None:
     from arena_auditory_msgs.msg import HeardSoundEvent
-    from arena_people_msgs.msg import Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
     from arena_rclpy_mixins.qos import reliable
     from visualization_msgs.msg import Marker
 
@@ -175,15 +175,21 @@ def test_auditory_round_trip_greeting_reaches_robot_marker(rclpy_context, defaul
         driver.create_subscription(HeardSoundEvent, f"{ns}/robot1/heard_sound", heard_by_robot.append, reliable(50))
         driver.create_subscription(HeardSoundEvent, f"{ns}/heard_sound_events", propagated.append, reliable(50))
         driver.create_subscription(Marker, f"{ns}/robot1/heard_sound_marker", markers.append, reliable(10))
-        peds_pub = driver.create_publisher(Pedestrians, f"{ns}/arena_peds", 10)
+        peds_pub = driver.create_publisher(PedestrianFrame, f"{ns}/arena_peds", 10)
         scene.start()
         scene.spin_until(
             lambda: "robot1" in bus._robots and bus._robots["robot1"].heard.get_subscription_count() > 0 and bus._robots["robot1"].markers.wanted and emitter._sound_publisher.get_subscription_count() > 0 and peds_pub.get_subscription_count() > 0,
         )
 
-        pedestrians = Pedestrians()
+        pedestrians = PedestrianFrame()
         pedestrians.header.frame_id = "map"
-        pedestrians.pedestrians.extend([_pedestrian(1, 0.0, 1.0, 0.0), _pedestrian(2, 1.0, 1.0, math.pi)])
+        peds = [_pedestrian(1, 0.0, 1.0, 0.0), _pedestrian(2, 1.0, 1.0, math.pi)]
+        pedestrians.id = [ped.id for ped in peds]
+        pedestrians.name = [ped.name for ped in peds]
+        pedestrians.position = [value for ped in peds for value in (ped.pose.position.x, ped.pose.position.y, ped.pose.position.z)]
+        pedestrians.orientation = [value for ped in peds for value in (ped.pose.orientation.x, ped.pose.orientation.y, ped.pose.orientation.z, ped.pose.orientation.w)]
+        pedestrians.linear = [value for ped in peds for value in (ped.twist.linear.x, ped.twist.linear.y, ped.twist.linear.z)]
+        pedestrians.gait_phase = [ped.gait_phase for ped in peds]
         peds_pub.publish(pedestrians)
         mics = {"array:robot1:left", "array:robot1:right", "robot:robot1"}
         scene.spin_until(lambda: bool(heard_by_robot) and bool(markers) and mics.issubset({message.reception.listener_id for message in propagated}))
@@ -292,7 +298,7 @@ def test_four_mic_array_renders_and_robot_hearing_hears_the_centroid(rclpy_conte
 
 
 def test_static_sound_keeps_its_authored_height_through_propagation(rclpy_context, loop) -> None:
-    from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousHeardSoundState
+    from arena_auditory_msgs.msg import ContinuousAudioSourceState, ContinuousReceptions
     from arena_rclpy_mixins.qos import best_effort
     from arena_simulation_setup.tree.assets.sound_catalog import AgentKind
 
@@ -303,8 +309,8 @@ def test_static_sound_keeps_its_authored_height_through_propagation(rclpy_contex
     try:
         driver = scene.driver
         ns = scene.namespace
-        heard: list[ContinuousHeardSoundState] = []
-        driver.create_subscription(ContinuousHeardSoundState, f"{ns}/continuous_heard_sounds", heard.append, best_effort(64))
+        heard: list[ContinuousReceptions] = []
+        driver.create_subscription(ContinuousReceptions, f"{ns}/continuous_heard_sounds", heard.append, best_effort(64))
         source_pub = driver.create_publisher(ContinuousAudioSourceState, f"{ns}/continuous_audio_sources", best_effort(64))
         scene.start()
         scene.spin_until(lambda: source_pub.get_subscription_count() > 0 and scene.propagation._continuous_pub.get_subscription_count() > 0)
@@ -326,10 +332,10 @@ def test_static_sound_keeps_its_authored_height_through_propagation(rclpy_contex
         def received() -> bool:
             state.header.stamp = scene.propagation.sim_time.to_msg()
             source_pub.publish(state)
-            return any(message.reception.listener_id == "robot:robot1" for message in heard)
+            return any("robot:robot1" in message.listener_id for message in heard)
 
         scene.spin_until(received)
-        robot = next(message for message in heard if message.reception.listener_id == "robot:robot1")
+        robot = next(message for message in heard if "robot:robot1" in message.listener_id)
         assert robot.source.id == "environment:hall_siren"
         assert robot.source.position.z == pytest.approx(source_height)
         assert robot.source.active is True

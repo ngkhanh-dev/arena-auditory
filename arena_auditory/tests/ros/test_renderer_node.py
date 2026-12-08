@@ -162,10 +162,35 @@ def _reception(listener_id: str, level_db: float = 50.0) -> object:
     return SoundReception(listener_id=listener_id, received_level_db=level_db, direct_delay_s=0.001, audible=True)
 
 
-def _drivetrain_state(seed: int, *, kind: str = "motor") -> object:
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
+def _batch(*, source, reception) -> object:
+    from arena_auditory_msgs.msg import ContinuousReceptions
 
-    return ContinuousHeardSoundState(
+    return ContinuousReceptions(
+        source=source,
+        listener_id=[reception.listener_id],
+        listener_position=[reception.listener_position.x, reception.listener_position.y, reception.listener_position.z],
+        distance_m=[reception.distance_m],
+        bearing_rad=[reception.bearing_rad],
+        received_level_db=[reception.received_level_db],
+        threshold_db=[reception.threshold_db],
+        direct_delay_s=[reception.direct_delay_s],
+        audible=[reception.audible],
+        occluded=[reception.occluded],
+        stopped=[False],
+        source_zone=[reception.source_zone],
+        listener_zone=[reception.listener_zone],
+        backend=[reception.backend],
+        used_fallback=[reception.used_fallback],
+        fallback_reason=[reception.fallback_reason],
+        portal_offset=[0, 0],
+        zone_offset=[0, 0],
+        route_loss_db=[reception.route_loss_db],
+        rir_key=[reception.rir_key],
+    )
+
+
+def _drivetrain_state(seed: int, *, kind: str = "motor") -> object:
+    return _batch(
         source=_source(
             id="robot:other",
             kind=kind,
@@ -200,9 +225,7 @@ def test_drivetrain_seed_change_rebinds_the_source_on_the_prewarmed_field(array_
 
 
 def _own_drivetrain_state(mic: str) -> object:
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
-
-    return ContinuousHeardSoundState(
+    return _batch(
         source=_source(
             id=f"robot:{ROBOT}:motor",
             kind="motor",
@@ -283,9 +306,7 @@ def _heard(kind: str, asset_id: str, variant_id: str, agent_kind: str, event_id:
 
 
 def _loop_state(kind: str, asset_id: str, variant_id: str, source_id: str) -> object:
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
-
-    return ContinuousHeardSoundState(
+    return _batch(
         source=_source(id=source_id, kind=kind, asset_id=asset_id, variant_id=variant_id, model="wav_loop", agent_kind="environment", loop=True),
         reception=_reception(f"array:{ROBOT}:front_right"),
     )
@@ -389,7 +410,7 @@ def test_continuous_channel_past_the_max_age_stops_while_a_fresh_channel_keeps_r
     fresh.header.stamp.sec = 19
     fresh.header.stamp.nanosec = 500_000_000
     stale = _drivetrain_state(5)
-    stale.reception.listener_id = f"array:{ROBOT}:rear_right"
+    stale.listener_id[0] = f"array:{ROBOT}:rear_right"
     stale.header.stamp.sec = 18
     node._on_continuous(fresh)
     node._on_continuous(stale)
@@ -486,7 +507,7 @@ def test_continuous_voice_waits_for_the_impulse_of_its_first_room(rir_harness: H
     node = rir_harness.node
     target = node._targets[ROBOT]
     state = _loop_state("music", "radio_loop", "radio_loop_01", "radio")
-    state.reception.rir_key = "room:radio"
+    state.rir_key[0] = "room:radio"
     node._on_continuous(state)
     _wait_for_loads(rir_harness)
     assert ("radio", 1) in target.continuous_pending

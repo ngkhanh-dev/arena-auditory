@@ -18,7 +18,7 @@ import attrs
 import numpy as np
 import yaml
 from arena_auditory_msgs.msg import (
-    ContinuousHeardSoundState,
+    ContinuousReceptions,
     HeardSoundEvent,
     RenderedSoundActivity,
     RoomImpulse,
@@ -68,7 +68,7 @@ from arena_auditory.render.core import (
 from arena_auditory.render.dsp import interleave, mems_gain
 from arena_auditory.render.monitor import MonitorConfig, apply_controls, monitor_mix, monitor_playback, tdoa_pairs
 from arena_auditory.render.output import DISABLED_DEVICES, AudioOutput
-from arena_auditory.shared import ListenerId, SourceSpec
+from arena_auditory.shared import ListenerId, SourceSpec, continuous_rows
 from arena_auditory.sources import SOURCE_MODELS, BufferProgram, ProgramContext, StreamModel, StreamProgram, stream_model, stream_models, streamed, tuning_of
 from arena_auditory.synthetic import bed_key, bed_seed
 from arena_auditory.world_tracker import follow_world_sounds
@@ -243,7 +243,7 @@ class RendererNode(ArenaMixinNode):
         self._listener_pub: LazyPublisher[AudioFrame] | None = None
 
         self.create_subscription(HeardSoundEvent, HEARD_SOUND_EVENTS, self._on_heard, EVENT_QOS)
-        self.create_subscription(ContinuousHeardSoundState, CONTINUOUS_HEARD_SOUNDS, self._on_continuous, CONTINUOUS_QOS)
+        self.create_subscription(ContinuousReceptions, CONTINUOUS_HEARD_SOUNDS, self._on_continuous, CONTINUOUS_QOS)
         self._follow_impulses(self._render_conf.RIR_ENABLED.value)
         self.add_param_callback(self._render_conf.RIR_ENABLED.name, self._on_rir_enabled)
         follow_world_sounds(self, self._library, self._loader, self._on_world)
@@ -688,16 +688,17 @@ class RendererNode(ArenaMixinNode):
         if passes and load.future is None:
             load.future = self._submit(functools.partial(self._sample, source))
 
-    def _on_continuous(self, msg: ContinuousHeardSoundState) -> None:
-        reception = msg.reception
-        route = self._routes.get(reception.listener_id)
-        if route is None:
-            return
-        target, channel = route
-        source = self._source(msg.source)
-        if source is None:
-            return
-        self._update_gate(target, source, reception, channel, Time.from_msg(msg.header.stamp).to_nanoseconds())
+    def _on_continuous(self, msg: ContinuousReceptions) -> None:
+        stamp_ns = Time.from_msg(msg.header.stamp).to_nanoseconds()
+        for source_msg, reception in continuous_rows(msg, self._routes):
+            route = self._routes.get(reception.listener_id)
+            if route is None:
+                continue
+            target, channel = route
+            source = self._source(source_msg)
+            if source is None:
+                continue
+            self._update_gate(target, source, reception, channel, stamp_ns)
 
     def _update_gate(self, target: RenderTarget, source: SourceSpec, reception: SoundReception, channel: int, stamp_ns: int) -> None:
         now_ns = self._steady_clock.now().nanoseconds

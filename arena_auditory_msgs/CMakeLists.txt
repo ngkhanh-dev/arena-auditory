@@ -12,7 +12,7 @@ ament_auto_find_build_dependencies()
 rosidl_generate_interfaces(${PROJECT_NAME}
   msg/AcousticPath.msg
   msg/ContinuousAudioSourceState.msg
-  msg/ContinuousHeardSoundState.msg
+  msg/ContinuousReceptions.msg
   msg/HeardSoundEvent.msg
   msg/RenderedSoundActivity.msg
   msg/RoomImpulse.msg

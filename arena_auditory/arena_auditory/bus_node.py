@@ -6,7 +6,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 import attrs
-from arena_auditory_msgs.msg import ContinuousHeardSoundState, HeardSoundEvent
+from arena_auditory_msgs.msg import ContinuousReceptions, HeardSoundEvent
 from arena_rclpy_mixins import ArenaMixinNode, qos
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.Time import Time
@@ -21,7 +21,7 @@ from visualization_msgs.msg import Marker
 
 from arena_auditory.constants import BUS_FRONTEND, CONTINUOUS_HEARD_SOUNDS, HEARD_SOUND_EVENTS, STATE_ROBOTS, detections, heard_sound, heard_sound_marker
 from arena_auditory.params import Configuration
-from arena_auditory.shared import ListenerId, ListenerKind
+from arena_auditory.shared import ListenerId, ListenerKind, continuous_rows
 from arena_auditory.world_tracker import follow_world_sounds
 
 RELEASE_PERIOD_S = 0.01
@@ -55,7 +55,7 @@ class BusNode(ArenaMixinNode):
         self._last_audible: dict[tuple[str, str], Time] = {}
         self.create_subscription(RobotFleet, STATE_ROBOTS, self._cb_fleet, qos.latched())
         self.create_subscription(HeardSoundEvent, HEARD_SOUND_EVENTS, self._cb_heard, qos.reliable(50))
-        self.create_subscription(ContinuousHeardSoundState, CONTINUOUS_HEARD_SOUNDS, self._cb_continuous, qos.best_effort(64))
+        self.create_subscription(ContinuousReceptions, CONTINUOUS_HEARD_SOUNDS, self._cb_continuous, qos.best_effort(64))
         self.create_timer(RELEASE_PERIOD_S, self._release)
         self.get_logger().info(f"robot hearing node listening on {self.resolve_topic_name(HEARD_SOUND_EVENTS)!r}, waiting for the robot fleet")
 
@@ -83,19 +83,20 @@ class BusNode(ArenaMixinNode):
         if robot is not None:
             self._enqueue(robot, msg)
 
-    def _cb_continuous(self, msg: ContinuousHeardSoundState) -> None:
-        event = HeardSoundEvent(header=msg.header, source=msg.source, reception=msg.reception)
-        key = (msg.reception.listener_id, msg.source.id)
-        robot = self._hearing_robot(event)
-        if robot is None:
-            self._last_audible.pop(key, None)
-            return
-        now = self.sim_time
-        previous = self._last_audible.get(key)
-        self._last_audible[key] = now
-        if previous is not None and now - previous <= Time.from_float(self._bus.CONTINUOUS_GAP_S.value):
-            return
-        self._enqueue(robot, event)
+    def _cb_continuous(self, msg: ContinuousReceptions) -> None:
+        for source, reception in continuous_rows(msg):
+            event = HeardSoundEvent(header=msg.header, source=source, reception=reception)
+            key = (reception.listener_id, source.id)
+            robot = self._hearing_robot(event)
+            if robot is None:
+                self._last_audible.pop(key, None)
+                continue
+            now = self.sim_time
+            previous = self._last_audible.get(key)
+            self._last_audible[key] = now
+            if previous is not None and now - previous <= Time.from_float(self._bus.CONTINUOUS_GAP_S.value):
+                continue
+            self._enqueue(robot, event)
 
     def _hearing_robot(self, msg: HeardSoundEvent) -> str | None:
         try:

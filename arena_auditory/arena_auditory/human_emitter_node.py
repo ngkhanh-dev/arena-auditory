@@ -6,8 +6,9 @@ import collections
 import itertools
 import math
 
+import numpy as np
 from arena_auditory_msgs.msg import SoundEvent
-from arena_people_msgs.msg import Pedestrian, Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.lazy import LazyPublisher
 from arena_rclpy_mixins.qos import reliable
@@ -35,15 +36,22 @@ MARKER_CONE_DEG = 70.0
 MARKER_LIFETIME = Duration(sec=1, nanosec=200_000_000)
 
 
-def pedestrian_state(ped: Pedestrian) -> PedestrianState:
-    return PedestrianState(
-        id=int(ped.id),
-        name=str(ped.name),
-        position=(float(ped.pose.position.x), float(ped.pose.position.y), float(ped.pose.position.z)),
-        yaw_rad=Orientation.from_msg(ped.pose.orientation).to_yaw(),
-        speed_mps=math.hypot(ped.twist.linear.x, ped.twist.linear.y),
-        gait_phase=float(ped.gait_phase),
-    )
+def pedestrian_states(frame: PedestrianFrame) -> list[PedestrianState]:
+    positions = np.frombuffer(frame.position, dtype=np.float64).reshape(-1, 3)
+    orientations = np.frombuffer(frame.orientation, dtype=np.float64).reshape(-1, 4)
+    linear = np.frombuffer(frame.linear, dtype=np.float64).reshape(-1, 3)
+    names = list(frame.name)
+    return [
+        PedestrianState(
+            id=int(frame.id[row]),
+            name=str(names[row]),
+            position=(float(positions[row, 0]), float(positions[row, 1]), float(positions[row, 2])),
+            yaw_rad=Orientation.from_xyzw(orientations[row]).to_yaw(),
+            speed_mps=math.hypot(linear[row, 0], linear[row, 1]),
+            gait_phase=float(frame.gait_phase[row]),
+        )
+        for row in range(len(frame.id))
+    ]
 
 
 class HumanEmitterNode(ArenaMixinNode):
@@ -70,7 +78,7 @@ class HumanEmitterNode(ArenaMixinNode):
         )
         self._sound_publisher = self.create_publisher(SoundEvent, SOUND_EVENTS, reliable(50))
         self._marker_publisher: LazyPublisher[MarkerArray] = LazyPublisher(self.create_publisher(MarkerArray, env_topic(env_ns, PEDESTRIAN_MARKERS_EXTRA), reliable(10)))
-        self.create_subscription(Pedestrians, env_topic(env_ns, ARENA_PEDS), self._on_pedestrians, 10)
+        self.create_subscription(PedestrianFrame, env_topic(env_ns, ARENA_PEDS), self._on_pedestrians, 10)
 
     def destroy_node(self) -> None:
         self._tracker.destroy()
@@ -86,9 +94,9 @@ class HumanEmitterNode(ArenaMixinNode):
         self._occurrences.clear()
         self._detector.reset()
 
-    def _on_pedestrians(self, msg: Pedestrians) -> None:
+    def _on_pedestrians(self, msg: PedestrianFrame) -> None:
         now_s = self.sim_time.to_nanoseconds() / NS_PER_S
-        self._detector.update([pedestrian_state(ped) for ped in msg.pedestrians], now_s)
+        self._detector.update(pedestrian_states(msg), now_s)
 
     def _occurrence(self, agent_id: int, kind: str) -> int:
         key = (agent_id, kind)

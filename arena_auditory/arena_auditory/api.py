@@ -56,7 +56,7 @@ def recorded_topics() -> tuple[RecordedTopicRow, ...]:
         _audio("audio_rendered", ArrayStream.MONITOR),
         _audio("audio_render_inputs", ArrayStream.RENDER_INPUTS, "std_msgs/msg/String"),
         ("heard_sound_events", f"{{tg}}/{HEARD_SOUND_EVENTS}", "arena_auditory_msgs/msg/HeardSoundEvent", False, False, False, True, 0, True),
-        ("continuous_heard_sounds", f"{{tg}}/{CONTINUOUS_HEARD_SOUNDS}", "arena_auditory_msgs/msg/ContinuousHeardSoundState", False, False, False, False, _AUDIO_DEPTH, True),
+        ("continuous_heard_sounds", f"{{tg}}/{CONTINUOUS_HEARD_SOUNDS}", "arena_auditory_msgs/msg/ContinuousReceptions", False, False, False, False, _AUDIO_DEPTH, True),
         ("room_impulses", f"{{tg}}/{ROOM_IMPULSES}", "arena_auditory_msgs/msg/RoomImpulse", False, False, True, True, 0, False),
     )
 

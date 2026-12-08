@@ -90,16 +90,14 @@ def _place(propagation, child_frame: str, x: float, y: float = 0.0, z: float = 0
 
 
 def _pedestrians(*peds: tuple[int, float, float]):
-    from arena_people_msgs.msg import Pedestrian, Pedestrians
+    from arena_people_msgs.msg import PedestrianFrame
 
-    msg = Pedestrians()
+    msg = PedestrianFrame()
     msg.header.frame_id = "map"
-    for ped_id, x, y in peds:
-        ped = Pedestrian(id=ped_id, name=f"ped_{ped_id}")
-        ped.pose.position.x = x
-        ped.pose.position.y = y
-        ped.pose.orientation.w = 1.0
-        msg.pedestrians.append(ped)
+    msg.id = [ped_id for ped_id, _, _ in peds]
+    msg.name = [f"ped_{ped_id}" for ped_id, _, _ in peds]
+    msg.position = [value for _, x, y in peds for value in (x, y, 0.0)]
+    msg.orientation = [value for _ in peds for value in (0.0, 0.0, 0.0, 1.0)]
     return msg
 
 
@@ -700,10 +698,8 @@ def test_sound_event_older_than_the_buffer_age_is_dropped(rclpy_context):
 
 
 def test_continuous_receptions_of_one_pass_arrive_together_stamped_at_listener_sampling(rclpy_context):
-    import itertools
-
     import rclpy
-    from arena_auditory_msgs.msg import ContinuousHeardSoundState
+    from arena_auditory_msgs.msg import ContinuousReceptions
     from arena_rclpy_mixins.qos import best_effort
     from rosgraph_msgs.msg import Clock
 
@@ -711,8 +707,8 @@ def test_continuous_receptions_of_one_pass_arrive_together_stamped_at_listener_s
     propagation = _launch({"propagation.backend": "legacy", "array.spec": "four_mic", "use_sim_time": True}, cli_args=["--ros-args", "-r", f"/clock:={clock_topic}"])
     driver = rclpy.create_node(f"stamp_driver_{uuid.uuid4().hex[:8]}")
     clock_pub = driver.create_publisher(Clock, clock_topic, 10)
-    heard: list[ContinuousHeardSoundState] = []
-    driver.create_subscription(ContinuousHeardSoundState, propagation._continuous_pub.topic_name, heard.append, best_effort(64))
+    heard: list[ContinuousReceptions] = []
+    driver.create_subscription(ContinuousReceptions, propagation._continuous_pub.topic_name, heard.append, best_effort(64))
     robot = _robot_name()
     listeners = _robot_set(robot, ("front_left", "front_right", "rear_left", "rear_right"))
     sources = ("environment:radio", "environment:horn")
@@ -723,7 +719,7 @@ def test_continuous_receptions_of_one_pass_arrive_together_stamped_at_listener_s
         clock_pub.publish(now)
         _spin_until(rclpy, [driver, propagation], lambda: propagation.sim_time.to_nanoseconds() == sec * 1_000_000_000)
 
-    def flush(count: int) -> list[ContinuousHeardSoundState]:
+    def flush(count: int) -> list[ContinuousReceptions]:
         heard.clear()
         for index, source_id in enumerate(sources):
             state = _continuous(source_id, position=(2.0 + index, 1.0, 1.0))
@@ -731,7 +727,7 @@ def test_continuous_receptions_of_one_pass_arrive_together_stamped_at_listener_s
             propagation._on_continuous_source(state)
         while propagation._pending_continuous:
             propagation._flush_continuous()
-        _spin_until(rclpy, [driver], lambda: len(heard) >= count)
+        _spin_until(rclpy, [driver], lambda: sum(len(message.listener_id) for message in heard) >= count)
         return list(heard)
 
     try:
@@ -743,7 +739,7 @@ def test_continuous_receptions_of_one_pass_arrive_together_stamped_at_listener_s
         for sec in (50, 51):
             advance(sec)
             received = flush(len(sources) * len(listeners))
-            runs = [(source_id, [message.reception.listener_id for message in run]) for source_id, run in itertools.groupby(received, key=lambda message: message.source.id)]
+            runs = [(message.source.id, list(message.listener_id)) for message in received]
             assert sorted(source_id for source_id, _ in runs) == sorted(sources)
             assert all(set(run) == listeners and len(run) == len(listeners) for _, run in runs)
             assert {(message.header.stamp.sec, message.header.stamp.nanosec) for message in received} == {(sec, 0)}

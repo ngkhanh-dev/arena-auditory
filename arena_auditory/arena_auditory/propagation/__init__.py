@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import array
 import math
 import typing
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import attrs
-from arena_auditory_msgs.msg import AcousticPath, ContinuousHeardSoundState, HeardSoundEvent, SoundReception, SoundSource
+import numpy as np
+from arena_auditory_msgs.msg import AcousticPath, ContinuousReceptions, HeardSoundEvent, SoundReception, SoundSource
 from arena_rclpy_mixins.registry import FactoryRegistry
 from arena_robots.audio import NS_PER_S, Vec3
 from arena_simulation_setup.tree.assets.sound_catalog import AgentKind, SoundLibrary
@@ -44,6 +46,7 @@ __all__ = [
     "Reception",
     "RirCache",
     "RirConfig",
+    "continuous_batch",
     "impulse_from_rir",
     "rir_key",
     "to_point",
@@ -219,8 +222,43 @@ class Reception:
             reverb_gain_db=float(self.reverb_gain_db),
         )
 
-    def continuous_msg(self, header: Header, source: SoundSource) -> ContinuousHeardSoundState:
-        return ContinuousHeardSoundState(header=header, source=source, reception=self.to_msg())
+
+_DTYPES = {"d": np.float64, "f": np.float32, "I": np.uint32}
+
+
+def _column(typecode: str, values: Iterable[float] | np.ndarray) -> array.array:
+    return array.array(typecode, np.asarray(values, dtype=_DTYPES[typecode]).tobytes())
+
+
+def continuous_batch(header: Header, source: SoundSource, receptions: Sequence[Reception], stopped: Sequence[bool]) -> ContinuousReceptions:
+    portal_counts = [len(reception.portal_positions) for reception in receptions]
+    zone_counts = [len(reception.traversed_zones) for reception in receptions]
+    return ContinuousReceptions(
+        header=header,
+        source=source,
+        listener_id=[reception.listener.id for reception in receptions],
+        listener_position=_column("d", np.array([reception.listener.position for reception in receptions], dtype=np.float64).reshape(-1)),
+        distance_m=_column("f", [reception.distance_m for reception in receptions]),
+        bearing_rad=_column("f", [reception.bearing_rad for reception in receptions]),
+        received_level_db=_column("f", [reception.received_level_db for reception in receptions]),
+        threshold_db=_column("f", [reception.threshold_db for reception in receptions]),
+        direct_delay_s=_column("f", [reception.direct_delay_s for reception in receptions]),
+        audible=[bool(reception.audible) and not gone for reception, gone in zip(receptions, stopped, strict=True)],
+        occluded=[bool(reception.occluded) for reception in receptions],
+        stopped=[bool(gone) for gone in stopped],
+        source_zone=[reception.source_zone for reception in receptions],
+        listener_zone=[reception.listener_zone for reception in receptions],
+        backend=[reception.backend for reception in receptions],
+        used_fallback=[bool(reception.used_fallback) for reception in receptions],
+        fallback_reason=[reception.fallback_reason for reception in receptions],
+        portal_offset=_column("I", np.concatenate(([0], np.cumsum(portal_counts, dtype=np.uint32)))),
+        portal_ids=[portal for reception in receptions for portal in reception.portal_ids],
+        portal_positions=_column("d", np.array([position for reception in receptions for position in reception.portal_positions], dtype=np.float64).reshape(-1)),
+        zone_offset=_column("I", np.concatenate(([0], np.cumsum(zone_counts, dtype=np.uint32)))),
+        traversed_zones=[zone for reception in receptions for zone in reception.traversed_zones],
+        route_loss_db=_column("f", [reception.route_loss_db for reception in receptions]),
+        rir_key=[reception.rir_key for reception in receptions],
+    )
 
 
 @attrs.frozen(kw_only=True)

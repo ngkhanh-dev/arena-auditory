@@ -11,26 +11,28 @@ import multiprocessing
 import pickle
 import queue
 import time
+import typing
 from collections import OrderedDict, deque
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 
 import attrs
+import numpy as np
 import rclpy.parameter
 import rclpy.time
 import shapely
 import tf2_ros
 from arena_auditory_msgs.msg import (
     ContinuousAudioSourceState,
-    ContinuousHeardSoundState,
+    ContinuousReceptions,
     HeardSoundEvent,
     RoomImpulse,
     SoundEvent,
     SoundSource,
 )
 from arena_auditory_msgs.srv import RemoveMicrophone, SpawnMicrophone
-from arena_people_msgs.msg import Pedestrians
+from arena_people_msgs.msg import PedestrianFrame
 from arena_rclpy_mixins import ArenaMixinNode
 from arena_rclpy_mixins.params import Param, configure
 from arena_rclpy_mixins.qos import best_effort, latched, reliable
@@ -63,7 +65,7 @@ from arena_auditory.constants import (
 )
 from arena_auditory.materials import default_catalog
 from arena_auditory.params import BackendName, Configuration, Level3Group, PropagationGroup
-from arena_auditory.propagation import IMPULSE_WINDOW, Emission, Listener, PortalConfig, PropagationConfig, PropagationScene, Propagator, Reception, RirConfig, to_point
+from arena_auditory.propagation import IMPULSE_WINDOW, Emission, Listener, PortalConfig, PropagationConfig, PropagationScene, Propagator, Reception, RirConfig, continuous_batch, to_point
 from arena_auditory.propagation.process import Outcome, Status, Task, run, serve
 from arena_auditory.shared import ListenerId, ListenerKind, MicrophoneScope, SourceSpec
 from arena_auditory.world import AcousticWorld, WorldMicrophoneSpec, parse_robot_microphones
@@ -123,6 +125,12 @@ class _Job:
     source_id: str = ""
     signatures: dict[str, tuple[Hashable, ...]] = attrs.field(factory=dict)
     cached: tuple[Reception, ...] = ()
+
+
+class _Output(typing.NamedTuple):
+    header: Header
+    source: SoundSource
+    reception: Reception
 
 
 @attrs.define(eq=False)
@@ -201,20 +209,20 @@ class SoundPropagationNode(ArenaMixinNode):
 
         self._robots: tuple[RobotBinding, ...] = ()
         self._missing_microphone_robots: set[str] = set()
-        self._peds: Pedestrians | None = None
+        self._peds: PedestrianFrame | None = None
         self._world_microphones: dict[str, WorldMicrophoneSpec] = {}
         self._spawned_microphones: dict[str, tuple[Vec3, str]] = {}
         self._spawned_index = 0
         self._viewport_pose: PoseStamped | None = None
         self._viewport_microphones: dict[str, tuple[Vec3, str]] = {}
-        self._last_continuous: dict[tuple[str, str], ContinuousHeardSoundState] = {}
+        self._last_continuous: dict[tuple[str, str], _Output] = {}
         self._continuous_cache: dict[tuple[str, str], tuple[tuple[Hashable, ...], Reception]] = {}
         self._pending_continuous: dict[str, ContinuousAudioSourceState] = {}
         self._pending_events: deque[tuple[SoundEvent, dict[str, Listener] | None]] = deque()
         self._reported_routes: set[tuple[str, str, str, str]] = set()
 
         self._heard_pub = self.create_publisher(HeardSoundEvent, HEARD_SOUND_EVENTS, reliable(50))
-        self._continuous_pub = self.create_publisher(ContinuousHeardSoundState, CONTINUOUS_HEARD_SOUNDS, best_effort(64))
+        self._continuous_pub = self.create_publisher(ContinuousReceptions, CONTINUOUS_HEARD_SOUNDS, best_effort(64))
         self._impulse_pub = self.create_publisher(RoomImpulse, ROOM_IMPULSES, latched(256))
         self._announced_impulses: OrderedDict[str, None] = OrderedDict()
         self._registry_pub = self.create_publisher(String, MICROPHONE_LISTENERS, latched(1))
@@ -226,7 +234,7 @@ class SoundPropagationNode(ArenaMixinNode):
 
         self.create_subscription(SoundEvent, SOUND_EVENTS, self._on_sound_event, reliable(50))
         self.create_subscription(ContinuousAudioSourceState, CONTINUOUS_AUDIO_SOURCES, self._on_continuous_source, best_effort(64))
-        self.create_subscription(Pedestrians, env_topic(env_ns, ARENA_PEDS), self._on_peds, 10)
+        self.create_subscription(PedestrianFrame, env_topic(env_ns, ARENA_PEDS), self._on_peds, 10)
         self.create_subscription(PoseStamped, VIEWPORT_CAMERA_POSE, self._on_viewport_pose, 10)
         self.create_subscription(RobotFleet, STATE_ROBOTS, self._on_fleet, latched(1))
         self.create_timer(CONTINUOUS_FLUSH_PERIOD_S, self._flush_continuous)
@@ -297,15 +305,14 @@ class SoundPropagationNode(ArenaMixinNode):
                 self._publish_registry()
         return True
 
-    def _stopped(self, previous: ContinuousHeardSoundState) -> ContinuousHeardSoundState:
-        stopped = copy.deepcopy(previous)
-        stopped.header.stamp = self.sim_time.to_msg()
-        stopped.source.active = False
-        stopped.reception.audible = False
-        return stopped
+    def _stopped(self, previous: _Output) -> _Output:
+        source = copy.deepcopy(previous.source)
+        source.active = False
+        return _Output(Header(stamp=self.sim_time.to_msg(), frame_id=previous.header.frame_id), source, attrs.evolve(previous.reception, audible=False))
 
     def _stop_outputs(self, keep: Callable[[str], bool], *, forget: bool) -> None:
         """Publish an inactive, inaudible copy of every continuous output whose listener keep rejects."""
+        batches: dict[str, list[_Output]] = {}
         for key, previous in tuple(self._last_continuous.items()):
             if keep(key[1]):
                 continue
@@ -315,7 +322,9 @@ class SoundPropagationNode(ArenaMixinNode):
                 self._last_continuous.pop(key)
             else:
                 self._last_continuous[key] = stopped
-            self._continuous_pub.publish(stopped)
+            batches.setdefault(key[0], []).append(stopped)
+        for rows in batches.values():
+            self._continuous_pub.publish(continuous_batch(rows[0].header, rows[0].source, [row.reception for row in rows], [True] * len(rows)))
 
     def _on_world_ready(self, world: AcousticWorld) -> None:
         self._world_microphones = {microphone.listener_id: microphone for microphone in world.microphones}
@@ -456,11 +465,12 @@ class SoundPropagationNode(ArenaMixinNode):
         if include_peds and self._params.PEDESTRIAN_LISTENERS_ENABLED.value and self._peds is not None:
             ear_height = self._params.PEDESTRIAN_EAR_HEIGHT_M.value
             peds_frame = str(self._peds.header.frame_id).strip() or "map"
-            for ped in self._peds.pedestrians:
-                if int(ped.id) == source.agent_id:
+            positions = np.frombuffer(self._peds.position, dtype=np.float64).reshape(-1, 3)
+            for ped_id, (x, y, z) in zip(self._peds.id, positions, strict=True):
+                if int(ped_id) == source.agent_id:
                     continue
-                listener_id = ListenerId.agent(int(ped.id))
-                ground = self._in_acoustic_frame((ped.pose.position.x, ped.pose.position.y, ped.pose.position.z), peds_frame, listener_id)
+                listener_id = ListenerId.agent(int(ped_id))
+                ground = self._in_acoustic_frame((float(x), float(y), float(z)), peds_frame, listener_id)
                 if ground is not None:
                     listeners[listener_id] = Listener(id=listener_id, kind=ListenerKind.AGENT, owner="", position=(ground[0], ground[1], ear_height))
         listeners.update(self._robot_listeners())
@@ -573,8 +583,7 @@ class SoundPropagationNode(ArenaMixinNode):
         for listener, reception in outcome.receptions:
             self._continuous_cache[(job.source_id, listener.id)] = (job.signatures[listener.id], reception)
             receptions.append(reception)
-        for reception in receptions:
-            self._publish_continuous(job.source_id, reception, job.header, job.source_msg)
+        self._publish_continuous(job.source_id, receptions, job.header, job.source_msg)
 
     def _report_route(self, emission: Emission, listener: Listener, reception: Reception) -> None:
         route = (reception.backend, reception.fallback_reason, reception.source_zone, reception.listener_zone)
@@ -713,8 +722,7 @@ class SoundPropagationNode(ArenaMixinNode):
             else:
                 misses.append(listener)
         if not misses:
-            for reception in receptions:
-                self._publish_continuous(source.id, reception, header, source_msg)
+            self._publish_continuous(source.id, receptions, header, source_msg)
             return
         self._in_flight.add(source.id)
         self._submit(
@@ -732,19 +740,25 @@ class SoundPropagationNode(ArenaMixinNode):
             )
         )
 
-    def _publish_continuous(self, source_id: str, reception: Reception, header: Header, source_msg: SoundSource) -> None:
-        key = (source_id, reception.listener.id)
-        if not reception.audible and not self._params.INAUDIBLE_ENABLED.value:
-            previous = self._last_continuous.pop(key, None)
-            if previous is not None:
-                self._continuous_pub.publish(self._stopped(previous))
-            return
-        self._publish_impulse(reception, header.stamp)
-        output = reception.continuous_msg(header, source_msg)
-        self._last_continuous[key] = output
-        self._continuous_pub.publish(output)
+    def _publish_continuous(self, source_id: str, receptions: Sequence[Reception], header: Header, source_msg: SoundSource) -> None:
+        rows: list[Reception] = []
+        stopped: list[bool] = []
+        for reception in receptions:
+            key = (source_id, reception.listener.id)
+            if not reception.audible and not self._params.INAUDIBLE_ENABLED.value:
+                previous = self._last_continuous.pop(key, None)
+                if previous is not None:
+                    rows.append(attrs.evolve(previous.reception, audible=False))
+                    stopped.append(True)
+                continue
+            self._publish_impulse(reception, header.stamp)
+            self._last_continuous[key] = _Output(header, source_msg, reception)
+            rows.append(reception)
+            stopped.append(False)
+        if rows:
+            self._continuous_pub.publish(continuous_batch(header, source_msg, rows, stopped))
 
-    def _on_peds(self, msg: Pedestrians) -> None:
+    def _on_peds(self, msg: PedestrianFrame) -> None:
         self._peds = msg
 
     def _on_fleet(self, msg: RobotFleet) -> None:
