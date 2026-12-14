@@ -158,3 +158,55 @@ event, and cancels it cleanly only after the requested
 simulation-time coverage is reached, so the MCAP contains both RUNNING and
 terminal episode events. Bash exits on any failed preflight, action, capture,
 export, or missing validation file.
+
+## Offline doorway recordings
+
+`render_doorway_corpus.py` places stationary four-microphone arrays at
+different openings in existing Arena worlds. It writes four-channel float WAVs
+and schema-v1 manifests consumed by the offline doorway evaluator in
+`arena_hearing`. Run it inside the Arena environment with the pyroomacoustics
+feature and current `arena_auditory_msgs` built. Use an existing USAR world
+bundle or the world directories written by `generate_usar --write --out`.
+
+From the arena-auditory checkout:
+
+```bash
+python arena_auditory/tools/render_doorway_corpus.py \
+  --worlds "$WORLD_DIR" --output "$CORPUS_DIR" \
+  --call "$CALL_WAV" --seed 2046
+```
+
+Use a mono or multichannel speech WAV as the source clip. The tool uses up to
+the first two seconds, pads shorter clips, and calibrates the active level
+before propagation. The default is ten playbacks with two seconds of calling
+and eight seconds between clips. `--playbacks` accepts 1 through 60. The
+stationary array uses the `four_mic` preset by default. Channel order matches
+the array spec, and the original call WAV is read-only. Portal transmission
+uses the open-opening loss. WAV output is raw microphone audio with no
+per-recording normalization.
+
+The default corpus uses three worlds with 16 unique positions from each opening
+count (0, 1, and 2), 144 positions in all. In each world the tool earmarks
+eight one-opening and eight two-opening positions with a second listener at a
+different door. The reference listener is the closest along the predicted
+acoustic route among that take's assigned listeners. The one- and two-opening
+reference directions must differ by more than 20 degrees. Selection uses
+geometry and takes place before WAV rendering. Each rendered mic's actual
+portal IDs are checked against its planned route. Two separate world IDs are
+reserved for calibration and tuning and excluded from the primary corpus.
+
+`--geometry-only` writes `geometry_coverage.csv` and `placement_audit.csv`
+without rendering. Use `--places-per-group 2 --playbacks 2` for a smoke run.
+Each invocation targets a new output directory. If a world pool cannot supply
+the quotas, the tool writes coverage and candidate status and exits before
+rendering. A completed run contains:
+
+- `corpus/`, `calibration/` and `tuning/`, each with a manifest, WAVs, surveyed
+  occupancy snapshots, manifest SHA-256 and per-microphone route metadata.
+- SHA-256 for every WAV in its manifest. Annotation cells use row/column order in
+  the corresponding occupancy raster. Unknown space remains masked. The
+  renderer's complete portal routes are scoring labels. The inference map is
+  the snapshot raycast from the listeners.
+- Separate calibration takes at 30, 40, 50, 60 and 70 dB at 1 m. The tuning and
+  primary takes use 60 dB at 1 m. Detector coverage and hypothesis scores are
+  computed in the hearing evaluator.
