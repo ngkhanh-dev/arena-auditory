@@ -45,7 +45,7 @@ from std_msgs.msg import ColorRGBA, Float32MultiArray, Header, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from arena_auditory.assets import DecodedSample, SampleDecoder
-from arena_auditory.constants import CONTINUOUS_HEARD_SOUNDS, HEARD_SOUND_EVENTS, LISTENER_MONITOR, ROOM_IMPULSES, STATE_EPISODE, STATE_ROBOTS
+from arena_auditory.constants import CONTINUOUS_HEARD_SOUNDS, HEARD_SOUND_EVENTS, LISTENER_MONITOR, ROOM_IMPULSES, STATE_EPISODE, STATE_ROBOTS, USAR_WORKER_TAG
 from arena_auditory.params import Configuration, MonitorMode, RenderRole
 from arena_auditory.propagation import IMPULSE_WINDOW
 from arena_auditory.propagation.self_path import drive_distances
@@ -70,7 +70,7 @@ from arena_auditory.render.monitor import MonitorConfig, apply_controls, monitor
 from arena_auditory.render.output import DISABLED_DEVICES, AudioOutput
 from arena_auditory.shared import ListenerId, SourceSpec, continuous_rows
 from arena_auditory.sources import SOURCE_MODELS, BufferProgram, ProgramContext, StreamModel, StreamProgram, stream_model, stream_models, streamed, tuning_of
-from arena_auditory.synthetic import bed_key, bed_seed
+from arena_auditory.synthetic import bed_key, bed_seed, parse_bed_key
 from arena_auditory.world_tracker import follow_world_sounds
 
 EVENT_QOS = reliable(50)
@@ -633,6 +633,8 @@ class RendererNode(ArenaMixinNode):
         return params
 
     def _sample(self, source: SourceSpec) -> DecodedSample:
+        if USAR_WORKER_TAG in source.tags and parse_bed_key(source.asset_id) is not None:
+            return self._decoder.by_key(source.asset_id)
         program = self._program(source)
         if not isinstance(program, BufferProgram):
             raise ValueError(f"source {source.id!r} of model {source.model!r} streams, the renderer needs a decoded sample")

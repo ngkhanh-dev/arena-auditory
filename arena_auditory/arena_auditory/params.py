@@ -249,7 +249,11 @@ class VizGroup(ParamGroup):
     PLOT_EARLY_WINDOW_S = Param[float]("viz.plot.early_window_s", 0.08, "Duration in s of the early window of the plot.", constraint=Range(lo=0.0, lo_open=True))
 
 
-GROUPS: tuple[type[ParamGroup], ...] = (EnvGroup, WorldGroup, MapGroup, RirGroup, PortalGroup, Level3Group, PropagationGroup, ListenerGroup, MotorGroup, OutputGroup, MonitorGroup, RoleGroup, RenderGroup, ArrayGroup, TdoaGroup, DiagnosticsGroup, HumanGroup, DrivetrainGroup, BusGroup, VizGroup)
+class UsarGroup(ParamGroup):
+    FIXTURE = Param[str]("usar.fixture", "", "Path to a mixed-team USAR fixture.yaml. Empty disables worker and caller scheduling.")
+
+
+GROUPS: tuple[type[ParamGroup], ...] = (EnvGroup, WorldGroup, MapGroup, RirGroup, PortalGroup, Level3Group, PropagationGroup, ListenerGroup, MotorGroup, OutputGroup, MonitorGroup, RoleGroup, RenderGroup, ArrayGroup, TdoaGroup, DiagnosticsGroup, HumanGroup, DrivetrainGroup, BusGroup, VizGroup, UsarGroup)
 
 
 def all_params() -> dict[str, Param[object]]:
@@ -273,6 +277,10 @@ class Configuration:
     @functools.cached_property
     def Env(self) -> EnvGroup:
         return EnvGroup(self._server)
+
+    @functools.cached_property
+    def Usar(self) -> UsarGroup:
+        return UsarGroup(self._server)
 
     @functools.cached_property
     def World(self) -> WorldGroup:

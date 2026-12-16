@@ -4,6 +4,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -547,3 +548,133 @@ def test_listener_renderer_wants_output_only_once_a_listener_is_selected(rclpy_c
         assert node._output is None
     finally:
         harness.close()
+
+def test_usar_worker_at_one_meter_is_calibrated_and_can_pause_without_muting_ambient(rclpy_context: object) -> None:
+    from arena_rclpy_mixins.params import configure
+    from arena_robots.audio import dbfs_to_spl, rms_from_dbfs
+    from std_msgs.msg import Header
+
+    from arena_auditory.materials import default_catalog
+    from arena_auditory.params import BackendName, Level3Group, PortalGroup, PropagationGroup, RirGroup
+    from arena_auditory.propagation import Emission, Listener, PortalConfig, PropagationConfig, PropagationScene, Propagator, RirConfig, continuous_batch
+    from arena_auditory.render.core import render_block
+    from arena_auditory.renderer_node import BED_SOURCE_ID
+    from arena_auditory.synthetic import a_weighted_rms
+    from arena_auditory.usar_audio import worker_source
+    from arena_auditory.usar_timing import Fixture, seconds_ns
+
+    fixture = Fixture("tuning", 7, "worker", (1.0, 2.0), 75.0, 1.0, ("jackal_1",), {"call_1": seconds_ns(1)}, seconds_ns(10), seconds_ns(2), seconds_ns(1))
+    source = worker_source(fixture, 1, 0, (0.0, 0.0), active=True)
+    config = configure(PropagationConfig, PropagationGroup, Level3Group, backend=BackendName.LEGACY, rir=configure(RirConfig, RirGroup), portal=configure(PortalConfig, PortalGroup))
+    engine = Propagator(config, default_catalog())
+    engine.set_scene(PropagationScene())
+    mic = Listener.at(f"array:{ROBOT}:front_right", (2.0, 2.0, 0.25))
+    reception = engine.propagate(Emission.from_source(source, source.position), mic)
+    assert reception.received_level_db == pytest.approx(75.0)
+    harness = Harness(sim_time=False, extra={"render.bed.enabled": True, "render.bed.level_dba": 40.0})
+    try:
+        node = harness.node
+        node._on_fleet(_fleet(harness.namespace))
+        message = source.to_msg()
+        node._on_continuous(continuous_batch(Header(), message, [reception], [False]))
+        _wait_for_loads(harness)
+        target = node._targets[ROBOT]
+        voice = target.continuous[(source.id, 1)]
+        sample = node._samples[voice.asset_key]
+        sound = voice.gain * sample.samples
+        level_dbfs = 20.0 * np.log10(a_weighted_rms(sound, node.sample_rate) / rms_from_dbfs(0.0))
+        level_dba = dbfs_to_spl(level_dbfs, node.spec.sensitivity_dbfs_at_94_dbspl)
+        assert voice.stem == "motor"
+        assert level_dba == pytest.approx(75.0, abs=0.01)
+        audible = render_block(target.state, node._collect_inputs(target), node._params)
+        assert np.any(audible.motor[1]) and np.any(audible.ambient[1])
+        ambient = target.continuous[(BED_SOURCE_ID, 1)]
+        message.active = False
+        node._on_continuous(continuous_batch(Header(), message, [reception], [False]))
+        assert (source.id, 1) not in target.continuous
+        assert target.continuous[(BED_SOURCE_ID, 1)] is ambient
+        quiet = render_block(target.state, node._collect_inputs(target), node._params)
+        assert not np.any(quiet.motor[1]) and np.any(quiet.ambient[1])
+    finally:
+        harness.close()
+
+
+def test_usar_commands_and_ack_replay_on_the_sim_clock(array_harness: Harness, tmp_path: Path) -> None:
+    import json
+    from types import SimpleNamespace
+
+    import rclpy
+    from arena_auditory_msgs.msg import ContinuousAudioSourceState
+    from arena_rclpy_mixins.qos import reliable
+    from arena_runtime_msgs.msg import EpisodeRecord
+    from diagnostic_msgs.msg import KeyValue
+    from rosgraph_msgs.msg import Clock
+    from std_msgs.msg import Bool, Header, String
+
+    from arena_auditory.constants import USAR_AUDIO_ACK
+    from arena_auditory.usar_audio import UsarAudio
+    from arena_auditory.usar_timing import seconds_ns
+
+    path = tmp_path / "fixture.yaml"
+    path.write_text("""world: tuning
+config: {seed: 7, worker_level_dba: 75, call_phases_s: [1, 6], call_cycle_s: 10, call_on_s: 2, answer_delay_s: 1}
+worker: {name: worker, reference_distance_m: 1}
+robots:
+  - {name: worker, model: tiago, start: [1, 3, 0]}
+  - {name: jackal_1, model: jackal, start: [2, 3, 0]}
+callers: [{name: caller_1}, {name: caller_2}]
+""")
+    node = array_harness.node
+    driver = rclpy.create_node(f"usar_driver_{uuid.uuid4().hex[:8]}", namespace=array_harness.namespace)
+    clock_pub = driver.create_publisher(Clock, array_harness.clock_topic, 10)
+    acks: list[dict] = []
+    sub = driver.create_subscription(String, USAR_AUDIO_ACK, lambda msg: acks.append(json.loads(msg.data)), reliable(64))
+    outgoing: list[ContinuousAudioSourceState] = []
+    adapter = UsarAudio(node, str(path), outgoing.append)
+    world = SimpleNamespace(name="tuning", offset=(0.0, 0.0))
+    record = EpisodeRecord(episode_id=3, world="tuning", seed=7, outcome_state=EpisodeRecord.RUNNING, modes=[KeyValue(key="robots", value="team_search")])
+    record.start_time.sec = 30
+
+    def clock(seconds: float) -> None:
+        msg = Clock()
+        msg.clock.sec, msg.clock.nanosec = divmod(seconds_ns(seconds), 1_000_000_000)
+        clock_pub.publish(msg)
+        _spin_until([driver, node], lambda: node.sim_time.to_nanoseconds() == seconds_ns(seconds))
+
+    def send(request: str, operation: str, actor: str, at: float, **fields: object) -> None:
+        adapter._on_command(String(data=json.dumps(dict(request_id=request, episode_id=3, operation=operation, actor=actor, at_ns=seconds_ns(at), **fields))))
+
+    try:
+        _spin_until([driver, node], lambda: clock_pub.get_subscription_count() > 0 and sub.get_publisher_count() > 0)
+        clock(30)
+        adapter._on_episode(record)
+        source = _source(id="environment:env_0/call_1", kind="speech", asset_id="greeting", model="wav_loop", agent_kind="environment", agent_name="call_1")
+        assert adapter.intercept(ContinuousAudioSourceState(header=Header(frame_id="map", stamp=record.start_time), source=source))
+        send("pause", "pause", "worker", 31, duration_ns=seconds_ns(3))
+        send("cue", "call_out", "jackal_1", 31)
+        clock(31)
+        adapter.tick(world, "map")
+        worker, caller = [state.source for state in outgoing[-2:]]
+        assert not worker.active and caller.active
+        first_program = caller.program_start
+        adapter.emitted(worker, Header(stamp=node.sim_time.to_msg()))
+        send("pause", "pause", "worker", 31, duration_ns=seconds_ns(3))
+        _spin_until([driver, node], lambda: any(ack.get("duplicate") for ack in acks))
+        retry = next(ack for ack in acks if ack.get("duplicate"))
+        assert retry["worker_applied"]["working"] is False
+        assert retry["worker_applied"]["applied_ns"] == seconds_ns(31)
+
+        clock(33)
+        adapter.tick(world, "map")
+        assert outgoing[-1].source.active and outgoing[-1].source.program_start == first_program
+        clock(34)
+        adapter.tick(world, "map")
+        assert outgoing[-2].source.active and not outgoing[-1].source.active
+
+        adapter._on_reset(Bool(data=True))
+        assert all(not state.source.active for state in outgoing[-2:])
+        send("stale", "pause", "worker", 35, duration_ns=seconds_ns(1))
+        _spin_until([driver, node], lambda: any(ack.get("request_id") == "stale" for ack in acks))
+        assert not next(ack for ack in acks if ack.get("request_id") == "stale")["accepted"]
+    finally:
+        driver.destroy_node()

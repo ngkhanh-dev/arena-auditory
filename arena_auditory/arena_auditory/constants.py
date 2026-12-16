@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+USAR_AUDIO_COMMAND = "usar/audio/command"
+USAR_AUDIO_ACK = "usar/audio/ack"
+USAR_AUDIO_TRACE = "usar/audio/trace"
+USAR_WORKER_TAG = "usar_worker_noise"
+
 SOUND_EVENTS = "sound_events"
 HEARD_SOUND_EVENTS = "heard_sound_events"
 CONTINUOUS_AUDIO_SOURCES = "continuous_audio_sources"

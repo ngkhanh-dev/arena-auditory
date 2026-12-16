@@ -68,6 +68,7 @@ from arena_auditory.params import BackendName, Configuration, Level3Group, Propa
 from arena_auditory.propagation import IMPULSE_WINDOW, Emission, Listener, PortalConfig, PropagationConfig, PropagationScene, Propagator, Reception, RirConfig, continuous_batch, to_point
 from arena_auditory.propagation.process import Outcome, Status, Task, run, serve
 from arena_auditory.shared import ListenerId, ListenerKind, MicrophoneScope, SourceSpec
+from arena_auditory.usar_audio import UsarAudio
 from arena_auditory.world import AcousticWorld, WorldMicrophoneSpec, parse_robot_microphones
 from arena_auditory.world_tracker import WorldTracker
 
@@ -230,6 +231,8 @@ class SoundPropagationNode(ArenaMixinNode):
         self.create_service(SpawnMicrophone, SPAWN_MICROPHONE, self._spawn_microphone)
         self.create_service(RemoveMicrophone, REMOVE_MICROPHONE, self._remove_microphone)
 
+        fixture_path = self.conf.Usar.FIXTURE.value
+        self._usar = UsarAudio(self, fixture_path, self._queue_continuous_source) if fixture_path else None
         self._tracker = WorldTracker(self, on_ready=self._on_world_ready, on_clear=self._on_world_clear, on_episode=self._on_episode, conf=self.conf)
 
         self.create_subscription(SoundEvent, SOUND_EVENTS, self._on_sound_event, reliable(50))
@@ -664,10 +667,16 @@ class SoundPropagationNode(ArenaMixinNode):
     def _on_continuous_source(self, msg: ContinuousAudioSourceState) -> None:
         if not self._params.ENABLED.value or not msg.source.kind.strip():
             return
+        if self._usar is None or not self._usar.intercept(msg):
+            self._queue_continuous_source(msg)
+
+    def _queue_continuous_source(self, msg: ContinuousAudioSourceState) -> None:
         self._pending_continuous[msg.source.id] = msg
 
     def _flush_continuous(self) -> None:
         """Propagate pending continuous sources until CONTINUOUS_FLUSH_BUDGET_S has passed, the rest stay pending."""
+        if self._usar is not None and self._params.ENABLED.value:
+            self._usar.tick(self._tracker.world, self._acoustic_frame())
         pending = self._pending_continuous
         if not pending:
             return
@@ -757,6 +766,8 @@ class SoundPropagationNode(ArenaMixinNode):
             stopped.append(False)
         if rows:
             self._continuous_pub.publish(continuous_batch(header, source_msg, rows, stopped))
+            if self._usar is not None and any(row.listener.kind is ListenerKind.ARRAY for row in rows):
+                self._usar.emitted(source_msg, header)
 
     def _on_peds(self, msg: PedestrianFrame) -> None:
         self._peds = msg

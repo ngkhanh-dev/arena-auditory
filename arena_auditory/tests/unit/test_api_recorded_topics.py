@@ -16,11 +16,12 @@ _ROWS = [
     ("audio_render_inputs", "{ns}/audio/diagnostics/render_inputs", "std_msgs/msg/String", *_AUDIO),
     ("heard_sound_events", "{tg}/heard_sound_events", "arena_auditory_msgs/msg/HeardSoundEvent", False, False, False, True, 0, True),
     ("continuous_heard_sounds", "{tg}/continuous_heard_sounds", "arena_auditory_msgs/msg/ContinuousReceptions", False, False, False, False, 1000, True),
+    ("usar_audio_trace", "{tg}/usar/audio/trace", "std_msgs/msg/String", False, False, False, True, 64, True),
     ("room_impulses", "{tg}/acoustic/impulses", "arena_auditory_msgs/msg/RoomImpulse", False, False, True, True, 0, False),
 ]
 
 
-def test_recorded_topics_declares_the_nine_keys_in_order() -> None:
+def test_recorded_topics_declares_the_keys_in_order() -> None:
     assert [row[0] for row in recorded_topics()] == [row[0] for row in _ROWS]
 
 

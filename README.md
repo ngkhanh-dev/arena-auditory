@@ -639,3 +639,34 @@ tests call the acoustics tools against a live `sound_propagation_node`.
 | `arena_robots/config/audio/arrays/*.yaml` (Arena) | microphone array presets |
 | `arena_runtime/arena_runtime/launch/acoustics/arena/` (Arena) | install check and the include of `launch/arena_auditory.launch.py` |
 | `arena_runtime/arena_runtime/arena_runtime/acoustics/arena/` (Arena) | node-side backend, the single gateway into this package |
+
+## USAR worker noise and call responses
+
+Use the Arena mixed-team suite with the Auditory fork from this branch. Pass
+`auditory.usar.fixture:=/absolute/path/to/usar_compared_tune/fixture.yaml`
+alongside `acoustics:=arena`. The adapter scopes itself to the matching world
+and seed in a running `team_search` episode. The fixture worker is stationary.
+Its work sound uses a seeded pink-noise surrogate at the declared A-weighted
+reference level. It follows the regular room propagation and motor stem.
+Ambient is independent.
+
+Below the env task node, send reliable `std_msgs/msg/String` JSON to
+`usar/audio/command`. Common fields are `request_id`, `episode_id`,
+`operation`, `actor` and `at_ns` (absolute simulation nanoseconds).
+`pause` names the worker and adds `duration_ns`. Its window is half-open
+and ends at `at_ns + duration_ns` even if delivery was late. `resume` names
+the worker and adds `pause_id` to close only that window. Overlapping
+windows keep the worker paused until all relevant windows end. `call_out`
+names a fixture search robot and creates a cue at its scheduled sim tick.
+Each caller gets one pending answer after the fixture delay. A caller's
+spontaneous and answer windows share one source and one uninterrupted
+program while the windows overlap.
+
+Read `usar/audio/ack` for command admission and worker changes applied
+to the array propagation output. A controller can retry the same command
+ID with the same fields to recover a lost acknowledgement and obtain the
+most recent applied worker state. `usar/audio/trace` is the recordable
+diagnostic stream for accepted commands, calibration, caller gates, cues
+and applied worker state. Policy consumes the acknowledgement stream and
+its own detections. Calibrate the worker alone at 1 m before comparing
+full-room mixes, since the room impulse changes received level.
