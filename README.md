@@ -663,7 +663,9 @@ spontaneous and answer windows share one source and one uninterrupted
 program while the windows overlap.
 
 Read `usar/audio/ack` for command admission and worker changes applied
-to the array propagation output. A controller can retry the same command
+to the array propagation output. A transition back to work lists the
+effective early resumes in `resume_request_ids`. The list is empty
+when all relevant pause windows have expired naturally. A controller can retry the same command
 ID with the same fields to recover a lost acknowledgement and obtain the
 most recent applied worker state. `usar/audio/trace` is the recordable
 diagnostic stream for accepted commands, calibration, caller gates, cues

@@ -664,9 +664,17 @@ callers: [{name: caller_1}, {name: caller_2}]
         assert retry["worker_applied"]["working"] is False
         assert retry["worker_applied"]["applied_ns"] == seconds_ns(31)
 
+        clock(32)
+        send("early-resume", "resume", "worker", 33, pause_id="pause")
         clock(33)
         adapter.tick(world, "map")
-        assert outgoing[-1].source.active and outgoing[-1].source.program_start == first_program
+        worker, caller = [state.source for state in outgoing[-2:]]
+        assert worker.active and caller.active and caller.program_start == first_program
+        adapter.emitted(worker, Header(stamp=node.sim_time.to_msg()))
+        _spin_until([driver, node], lambda: any(ack.get("resume_request_ids") == ["early-resume"] for ack in acks))
+        recovered = next(ack for ack in acks if ack.get("resume_request_ids") == ["early-resume"])
+        assert recovered["working"] is True
+        assert recovered["applied_ns"] == seconds_ns(33)
         clock(34)
         adapter.tick(world, "map")
         assert outgoing[-2].source.active and not outgoing[-1].source.active

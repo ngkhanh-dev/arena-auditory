@@ -110,6 +110,7 @@ class Timeline:
         self.pauses: dict[str, Window] = {}
         self.answers: dict[str, Window] = {}
         self._cues: dict[str, tuple[int, str]] = {}
+        self._resumes: dict[str, tuple[str, int]] = {}
         self._accepted: dict[str, tuple[Command, int]] = {}
 
     def accept(self, command: Command, now_ns: int) -> tuple[int, bool]:
@@ -136,7 +137,10 @@ class Timeline:
             if command.pause_id not in self.pauses:
                 raise ValueError("unknown pause_id")
             start, end = self.pauses[command.pause_id]
-            self.pauses[command.pause_id] = (start, min(end, max(start, when)))
+            new_end = max(start, when)
+            if new_end < end:
+                self.pauses[command.pause_id] = (start, new_end)
+                self._resumes[command.pause_id] = (command.request_id, end)
         self._accepted[command.request_id] = command, when
         return when, False
 
@@ -155,6 +159,13 @@ class Timeline:
 
     def active_pauses(self, now_ns: int) -> list[str]:
         return sorted(request for request, (start, end) in self.pauses.items() if start <= now_ns < end)
+
+    def effective_resumes(self, now_ns: int) -> list[str]:
+        """Resume requests whose shortening still affects the worker gate at this tick."""
+        return sorted(
+            request for pause_id, (request, previous_end) in self._resumes.items()
+            if self.pauses[pause_id][0] < self.pauses[pause_id][1] <= now_ns < previous_end
+        )
 
     def caller_state(self, caller: str, now_ns: int) -> tuple[bool, bool]:
         elapsed = now_ns - self.start_ns

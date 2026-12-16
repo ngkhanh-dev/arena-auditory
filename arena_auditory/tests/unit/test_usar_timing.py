@@ -82,3 +82,19 @@ callers: [{name: caller_1}, {name: caller_2}]
     assert loaded.worker_xy == (1.0, 3.0)
     assert loaded.searchers == ("jackal_1",)
     assert loaded.caller_phases == {"call_1": seconds_ns(1), "call_2": seconds_ns(6)}
+
+
+def test_resume_provenance_only_covers_effective_shortening() -> None:
+    timeline = Timeline(fixture(), 1, 0)
+    timeline.accept(Command("a", 1, "pause", "worker", 10, 30), 0)
+    timeline.accept(Command("b", 1, "pause", "worker", 15, 15), 0)
+    early = Command("early", 1, "resume", "worker", 20, pause_id="a")
+    timeline.accept(early, 20)
+    assert timeline.accept(early, 25) == (20, True)
+    timeline.accept(Command("redundant", 1, "resume", "worker", 26, pause_id="a"), 26)
+    assert timeline.active_pauses(25) == ["b"]
+    assert timeline.active_pauses(30) == []
+    assert timeline.effective_resumes(30) == ["early"]
+    assert timeline.effective_resumes(40) == []
+    timeline.accept(Command("expired", 1, "resume", "worker", 45, pause_id="a"), 45)
+    assert timeline.effective_resumes(45) == []

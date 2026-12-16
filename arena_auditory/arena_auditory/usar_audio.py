@@ -199,7 +199,11 @@ class UsarAudio:
             self._report("call_out", request_id=request, actor=robot, scheduled_ns=scheduled)
         pauses = timeline.active_pauses(now)
         worker = worker_source(self._fixture, timeline.episode_id, timeline.start_ns, world.offset, active=not pauses)
-        self._last_worker = self._send(frame, attrs.evolve(worker, content=(("pause_ids", json.dumps(pauses)),)))
+        content = (
+            ("pause_ids", json.dumps(pauses)),
+            ("resume_request_ids", json.dumps(timeline.effective_resumes(now) if not pauses else [])),
+        )
+        self._last_worker = self._send(frame, attrs.evolve(worker, content=content))
         for caller, state in self._call_inputs.items():
             spontaneous, answer = timeline.caller_state(caller, now)
             previous = self._call_states.get(caller, (False, False))
@@ -221,12 +225,15 @@ class UsarAudio:
         active = bool(source.active)
         if self._applied is not None and active == self._applied["working"]:
             return
+        spec = SourceSpec.from_msg(source)
+        resumed = active and self._applied is not None and not self._applied["working"]
         self._applied = {
             "event": "worker_applied",
             "episode_id": self._episode_id,
             "worker": self._fixture.worker,
             "working": active,
-            "pause_ids": json.loads(SourceSpec.from_msg(source).content_value("pause_ids") or "[]"),
+            "pause_ids": json.loads(spec.content_value("pause_ids") or "[]"),
+            "resume_request_ids": json.loads(spec.content_value("resume_request_ids") or "[]") if resumed else [],
             "applied_ns": self._node.sim_time.to_nanoseconds(),
             "propagation_ns": Time.from_msg(stamp.stamp).to_nanoseconds(),
         }
