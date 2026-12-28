@@ -657,7 +657,7 @@ callers: [{name: caller_1}, {name: caller_2}]
         worker, caller = [state.source for state in outgoing[-2:]]
         assert not worker.active and caller.active
         first_program = caller.program_start
-        adapter.emitted(worker, Header(stamp=node.sim_time.to_msg()))
+        assert adapter.current_worker(worker) is worker
         send("pause", "pause", "worker", 31, duration_ns=seconds_ns(3))
         _spin_until([driver, node], lambda: any(ack.get("duplicate") for ack in acks))
         retry = next(ack for ack in acks if ack.get("duplicate"))
@@ -670,7 +670,7 @@ callers: [{name: caller_1}, {name: caller_2}]
         adapter.tick(world, "map")
         worker, caller = [state.source for state in outgoing[-2:]]
         assert worker.active and caller.active and caller.program_start == first_program
-        adapter.emitted(worker, Header(stamp=node.sim_time.to_msg()))
+        assert adapter.current_worker(worker) is worker
         _spin_until([driver, node], lambda: any(ack.get("resume_request_ids") == ["early-resume"] for ack in acks))
         recovered = next(ack for ack in acks if ack.get("resume_request_ids") == ["early-resume"])
         assert recovered["working"] is True

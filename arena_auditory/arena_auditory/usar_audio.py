@@ -204,6 +204,8 @@ class UsarAudio:
             ("resume_request_ids", json.dumps(timeline.effective_resumes(now) if not pauses else [])),
         )
         self._last_worker = self._send(frame, attrs.evolve(worker, content=content))
+        # Paused work is a source transition even outside microphone range.
+        self.emitted(self._last_worker.source, self._last_worker.header)
         for caller, state in self._call_inputs.items():
             spontaneous, answer = timeline.caller_state(caller, now)
             previous = self._call_states.get(caller, (False, False))
@@ -219,8 +221,13 @@ class UsarAudio:
             )
             self._send(state.header.frame_id, source)
 
+    def current_worker(self, source: SoundSource) -> SoundSource | None:
+        if self._timeline is None or self._last_worker is None or self._last_worker.source.id != source.id:
+            return None
+        return self._last_worker.source
+
     def emitted(self, source: SoundSource, stamp: Header) -> None:
-        if self._timeline is None or USAR_WORKER_TAG not in source.tags or self._last_worker is None or source.id != self._last_worker.source.id:
+        if USAR_WORKER_TAG not in source.tags or self.current_worker(source) is not source:
             return
         active = bool(source.active)
         if self._applied is not None and active == self._applied["working"]:
@@ -235,7 +242,7 @@ class UsarAudio:
             "pause_ids": json.loads(spec.content_value("pause_ids") or "[]"),
             "resume_request_ids": json.loads(spec.content_value("resume_request_ids") or "[]") if resumed else [],
             "applied_ns": self._node.sim_time.to_nanoseconds(),
-            "propagation_ns": Time.from_msg(stamp.stamp).to_nanoseconds(),
+            "source_ns": Time.from_msg(stamp.stamp).to_nanoseconds(),
         }
         report = String(data=json.dumps(self._applied))
         self._acks.publish(report)

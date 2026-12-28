@@ -60,6 +60,7 @@ from arena_auditory.constants import (
     SOUND_EVENTS,
     SPAWN_MICROPHONE,
     STATE_ROBOTS,
+    USAR_WORKER_TAG,
     VIEWPORT_CAMERA_POSE,
     env_topic,
 )
@@ -586,7 +587,14 @@ class SoundPropagationNode(ArenaMixinNode):
         for listener, reception in outcome.receptions:
             self._continuous_cache[(job.source_id, listener.id)] = (job.signatures[listener.id], reception)
             receptions.append(reception)
-        self._publish_continuous(job.source_id, receptions, job.header, job.source_msg)
+        source, header = job.source_msg, job.header
+        if self._usar is not None and USAR_WORKER_TAG in source.tags:
+            current = self._usar.current_worker(source)
+            if current is None:
+                return
+            source = current
+            header = Header(stamp=self.sim_time.to_msg(), frame_id=header.frame_id)
+        self._publish_continuous(job.source_id, receptions, header, source)
 
     def _report_route(self, emission: Emission, listener: Listener, reception: Reception) -> None:
         route = (reception.backend, reception.fallback_reason, reception.source_zone, reception.listener_zone)
@@ -671,6 +679,12 @@ class SoundPropagationNode(ArenaMixinNode):
             self._queue_continuous_source(msg)
 
     def _queue_continuous_source(self, msg: ContinuousAudioSourceState) -> None:
+        # Gate existing streams immediately, even while a new RIR is in flight.
+        if USAR_WORKER_TAG in msg.source.tags:
+            outputs = [out for (source_id, _), out in self._last_continuous.items()
+                       if source_id == msg.source.id and out.source.active != msg.source.active]
+            if outputs:
+                self._publish_continuous(msg.source.id, [out.reception for out in outputs], msg.header, msg.source)
         self._pending_continuous[msg.source.id] = msg
 
     def _flush_continuous(self) -> None:
@@ -766,8 +780,6 @@ class SoundPropagationNode(ArenaMixinNode):
             stopped.append(False)
         if rows:
             self._continuous_pub.publish(continuous_batch(header, source_msg, rows, stopped))
-            if self._usar is not None and any(row.listener.kind is ListenerKind.ARRAY for row in rows):
-                self._usar.emitted(source_msg, header)
 
     def _on_peds(self, msg: PedestrianFrame) -> None:
         self._peds = msg
