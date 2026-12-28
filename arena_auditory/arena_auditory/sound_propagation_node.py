@@ -242,6 +242,9 @@ class SoundPropagationNode(ArenaMixinNode):
         self.create_subscription(PoseStamped, VIEWPORT_CAMERA_POSE, self._on_viewport_pose, 10)
         self.create_subscription(RobotFleet, STATE_ROBOTS, self._on_fleet, latched(1))
         self.create_timer(CONTINUOUS_FLUSH_PERIOD_S, self._flush_continuous)
+        if self._usar is not None:
+            # Sample worker gates at least once per 33.3 ms FlatSim clock step.
+            self.create_timer(0.03, self._worker_edge)
         self.create_timer(MARKER_PERIOD_S, self._publish_markers)
         self.wall_timer(RESULT_PERIOD_S, self._drain_results)
         self.create_timer(self.conf.Diagnostics.PERIOD_S.value, lambda: self.get_logger().debug(self._cache_summary or self._propagator.cache_summary()))
@@ -686,6 +689,10 @@ class SoundPropagationNode(ArenaMixinNode):
             if outputs:
                 self._publish_continuous(msg.source.id, [out.reception for out in outputs], msg.header, msg.source)
         self._pending_continuous[msg.source.id] = msg
+
+    def _worker_edge(self) -> None:
+        if self._usar is not None and self._params.ENABLED.value:
+            self._usar.worker_edge(self._tracker.world, self._acoustic_frame())
 
     def _flush_continuous(self) -> None:
         """Propagate pending continuous sources until CONTINUOUS_FLUSH_BUDGET_S has passed, the rest stay pending."""

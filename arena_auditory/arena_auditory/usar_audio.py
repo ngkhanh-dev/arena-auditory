@@ -197,15 +197,7 @@ class UsarAudio:
             return
         for request, robot, scheduled in timeline.due_cues(now):
             self._report("call_out", request_id=request, actor=robot, scheduled_ns=scheduled)
-        pauses = timeline.active_pauses(now)
-        worker = worker_source(self._fixture, timeline.episode_id, timeline.start_ns, world.offset, active=not pauses)
-        content = (
-            ("pause_ids", json.dumps(pauses)),
-            ("resume_request_ids", json.dumps(timeline.effective_resumes(now) if not pauses else [])),
-        )
-        self._last_worker = self._send(frame, attrs.evolve(worker, content=content))
-        # Paused work is a source transition even outside microphone range.
-        self.emitted(self._last_worker.source, self._last_worker.header)
+        self._update_worker(timeline, now, world, frame)
         for caller, state in self._call_inputs.items():
             spontaneous, answer = timeline.caller_state(caller, now)
             previous = self._call_states.get(caller, (False, False))
@@ -220,6 +212,29 @@ class UsarAudio:
                 program_start_ns=self._program_starts.get(caller, 0),
             )
             self._send(state.header.frame_id, source)
+
+    def worker_edge(self, world: AcousticWorld | None, frame: str | None) -> None:
+        """Apply short pauses between propagation updates, without advancing callers."""
+        timeline = self._timeline
+        if timeline is None or not timeline.pauses or world is None or frame is None or world.name != self._fixture.world:
+            return
+        now = self._node.sim_time.to_nanoseconds()
+        if now < timeline.start_ns:
+            return
+        active = not timeline.active_pauses(now)
+        if self._last_worker is None or active != self._last_worker.source.active:
+            self._update_worker(timeline, now, world, frame)
+
+    def _update_worker(self, timeline: Timeline, now: int, world: AcousticWorld, frame: str) -> None:
+        pauses = timeline.active_pauses(now)
+        worker = worker_source(self._fixture, timeline.episode_id, timeline.start_ns, world.offset, active=not pauses)
+        content = (
+            ("pause_ids", json.dumps(pauses)),
+            ("resume_request_ids", json.dumps(timeline.effective_resumes(now) if not pauses else [])),
+        )
+        self._last_worker = self._send(frame, attrs.evolve(worker, content=content))
+        # Paused work is a source transition even outside microphone range.
+        self.emitted(self._last_worker.source, self._last_worker.header)
 
     def current_worker(self, source: SoundSource) -> SoundSource | None:
         if self._timeline is None or self._last_worker is None or self._last_worker.source.id != source.id:

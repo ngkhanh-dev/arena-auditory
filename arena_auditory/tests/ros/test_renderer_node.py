@@ -678,6 +678,17 @@ callers: [{name: caller_1}, {name: caller_2}]
         clock(34)
         adapter.tick(world, "map")
         assert outgoing[-2].source.active and not outgoing[-1].source.active
+        send("short", "pause", "worker", 34.0333, duration_ns=33_300_000)
+        clock(34.0333)
+        adapter.worker_edge(world, "map")
+        assert not outgoing[-1].source.active
+        count = len(outgoing)
+        adapter.worker_edge(world, "map")
+        assert len(outgoing) == count
+        clock(34.0666)
+        adapter.worker_edge(world, "map")
+        assert outgoing[-1].source.active
+        _spin_until([driver, node], lambda: any(ack.get("pause_ids") == ["short"] for ack in acks))
 
         adapter._on_reset(Bool(data=True))
         assert all(not state.source.active for state in outgoing[-2:])
